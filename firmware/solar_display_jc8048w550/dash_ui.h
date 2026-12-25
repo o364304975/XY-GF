@@ -459,7 +459,7 @@ static void uiTopBar(const char* overrideStat, uint16_t overrideCol) {
   }
   int tw = uiTextW(UF20, s);
   int pw = tw + 30, ph = 34;
-  int px = UI_W - 12 - pw, py = (52 - ph) / 2;
+  int px = UI_W - 22 - pw, py = (52 - ph) / 2;
   canvas.fillRoundRect(px, py, pw, ph, 17, U_CARD);
   canvas.drawRoundRect(px, py, pw, ph, 17, col);
   uiText(UF20, col, s, px + pw / 2, py + ph / 2, UA_CENTER, UV_MID);
@@ -560,7 +560,7 @@ static void uiDrawInvPanel(int x, int y, int w, int h, int idx) {
   for (int i = 0; i < 10; ++i) {
     int r = i / cols, c = i % cols;
     uiCellCol(bodyX + c * (cw + gGap), bodyY + r * (ch + gGap), cw, ch,
-              items[i].label, items[i].val, live, FIT_38_20, 4);
+              items[i].label, items[i].val, live, FIT_24_16, 3);
   }
 
   // 右侧栏: 电池容量 (超大号数字) + 电池电压 / 电流 / 功率
@@ -581,9 +581,9 @@ static void uiDrawInvPanel(int x, int y, int w, int h, int idx) {
   uiCellBigPct(sx, bodyY, sideW, bigH, TXT_UI_C_BATCAP, live, hcap, cap, FIT_76_38, 3, UF20);
   int sh = (bodyH - bigH - 3 * 7) / 3;
   int sy = bodyY + bigH + 7;
-  uiCellRow(sx, sy,            sideW, sh, UF16, TXT_UI_C_BATV, uiVal(live, hbv, bv, 1, "V"), live, FIT_30_20, 3);
-  uiCellRow(sx, sy + sh + 7,   sideW, sh, UF16, TXT_UI_C_CUR,  uiVal(live, hcur, cur, 2, "A"), live, FIT_30_20, 3);
-  uiCellRow(sx, sy + 2 * (sh + 7), sideW, sh, UF16, TXT_UI_C_POW, uiVal(live, hbp, bPower, 1, "W"), live, FIT_30_20, 3);
+  uiCellRow(sx, sy,            sideW, sh, UF16, TXT_UI_C_BATV, uiVal(live, hbv, bv, 1, "V"), live, FIT_24_16, 3);
+  uiCellRow(sx, sy + sh + 7,   sideW, sh, UF16, TXT_UI_C_CUR,  uiVal(live, hcur, cur, 2, "A"), live, FIT_24_16, 3);
+  uiCellRow(sx, sy + 2 * (sh + 7), sideW, sh, UF16, TXT_UI_C_POW, uiVal(live, hbp, bPower, 1, "W"), live, FIT_24_16, 3);
 }
 
 static void uiDrawMeterPanel(int x, int y, int w, int h, int idx) {
@@ -609,10 +609,10 @@ static void uiDrawMeterPanel(int x, int y, int w, int h, int idx) {
   bool hd = uiNum(d, {TXT_UI_K_TODAYUSE, "todayConsumption"}, dayE);
   bool ht = uiNum(d, {TXT_UI_K_ENERGY, "energy"}, totE);
 
-  uiCellCol(bodyX, bodyY,                 bodyW, ch, TXT_UI_C_VOLTAGE, uiVal(live, hv, vol, 1, "V"), live, FIT_38_20, 4);
-  uiCellCol(bodyX, bodyY + (ch + gGap),   bodyW, ch, TXT_UI_C_CURRENT, uiVal(live, hc, cur, 2, "A"), live, FIT_38_20, 4);
-  uiCellCol(bodyX, bodyY + 2 * (ch + gGap), bodyW, ch, TXT_UI_C_DAYUSE, uiVal(live, hd, dayE, 2, TXT_UI_DEG), live, FIT_38_20, 4);
-  uiCellCol(bodyX, bodyY + 3 * (ch + gGap), bodyW, ch, TXT_UI_C_TOTUSE, uiVal(live, ht, totE, 2, TXT_UI_DEG), live, FIT_38_20, 4);
+  uiCellCol(bodyX, bodyY,                 bodyW, ch, TXT_UI_C_VOLTAGE, uiVal(live, hv, vol, 1, "V"), live, FIT_30_20, 3);
+  uiCellCol(bodyX, bodyY + (ch + gGap),   bodyW, ch, TXT_UI_C_CURRENT, uiVal(live, hc, cur, 2, "A"), live, FIT_30_20, 3);
+  uiCellCol(bodyX, bodyY + 2 * (ch + gGap), bodyW, ch, TXT_UI_C_DAYUSE, uiVal(live, hd, dayE, 2, TXT_UI_DEG), live, FIT_30_20, 3);
+  uiCellCol(bodyX, bodyY + 3 * (ch + gGap), bodyW, ch, TXT_UI_C_TOTUSE, uiVal(live, ht, totE, 2, TXT_UI_DEG), live, FIT_30_20, 3);
 }
 
 static void uiDrawOverviewPage() {
@@ -646,8 +646,8 @@ static void uiDrawBatPanel(int x, int y, int w, int h, int idx, int batNo, bool 
   int leftW = 152, gap = 8;
   int bigW = bodyW - leftW - gap;
   int lh = (bodyH - 6) / 2;
-  uiCellCol(bodyX, bodyY, leftW, lh, TXT_UI_C_BATV, uiVal(live, hbv, bv, 1, "V"), live, FIT_30_20, 3, UA_LEFT, "0000.0W");
-  uiCellCol(bodyX, bodyY + lh + 6, leftW, bodyH - lh - 6, TXT_UI_C_BATP, uiVal(live, hbp, bp, 1, "W"), live, FIT_30_20, 3, UA_LEFT, "0000.0W");
+  uiCellCol(bodyX, bodyY, leftW, lh, TXT_UI_C_BATV, uiVal(live, hbv, bv, 1, "V"), live, FIT_24_16, 3, UA_LEFT, "0000.0W");
+  uiCellCol(bodyX, bodyY + lh + 6, leftW, bodyH - lh - 6, TXT_UI_C_BATP, uiVal(live, hbp, bp, 1, "W"), live, FIT_24_16, 3, UA_LEFT, "0000.0W");
   uiCellBigPct(bodyX + leftW + gap, bodyY, bigW, bodyH, TXT_UI_C_SOC, live, hs, soc, FIT_76_38, 3, UF20);
 }
 
@@ -1187,6 +1187,26 @@ static void uiRender() {
   else if (gUiPage == 2) uiDrawWeatherPage();
   else                   uiDrawCalendarPage();
   uiDrawFooter();
+  if (gDataMux) xSemaphoreGive(gDataMux);
+  flushCanvas();
+}
+
+// 秒级刷新: 仅当秒数变化时重绘顶栏 (时间每秒跳动), 不重绘整页, 避免闪烁与卡顿
+static void uiClockTick() {
+  static int lastSec = -1;
+  static uint32_t lastChkMs = 0;
+  if (!gUiReady || gUiScreen != UI_SCR_DASH) return;
+  uint32_t nowMs = millis();
+  if (nowMs - lastChkMs < 100) return;      // 100ms 轮询一次即可, 避免频繁取系统时间
+  lastChkMs = nowMs;
+  time_t t = time(nullptr);
+  if (t <= 1700000000) return;              // 尚未对时
+  struct tm tv = {};
+  localtime_r(&t, &tv);
+  if (tv.tm_sec == lastSec) return;
+  lastSec = tv.tm_sec;
+  if (gDataMux) xSemaphoreTake(gDataMux, portMAX_DELAY);
+  uiTopBar(nullptr, 0);                     // 内部会先填充 0..52 区域
   if (gDataMux) xSemaphoreGive(gDataMux);
   flushCanvas();
 }

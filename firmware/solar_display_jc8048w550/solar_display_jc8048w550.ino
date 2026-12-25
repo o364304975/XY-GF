@@ -2049,18 +2049,18 @@ static void handleSetup() {
 }
 
 // ============================ 系统信息 / 在线升级 (OTA) ============================
-static const char FW_VERSION[] = "2026.12.25.5";
+static const char FW_VERSION[] = "2026.12.25.6";
 #define OTA_REPO_OWNER "o364304975"
 #define OTA_REPO_NAME  "XY-GF"
 #define OTA_BRANCH     "main"
 // 升级源镜像 (按顺序尝试): jsDelivr CDN -> ghproxy.net -> raw.githubusercontent.com
 #define OTA_MIRROR_COUNT 3
 static const char* const OTA_MIRROR_HOST[OTA_MIRROR_COUNT] = {
-  "ghproxy.net", "cdn.jsdelivr.net", "raw.githubusercontent.com"
+  "cdn.jsdelivr.net", "ghproxy.net", "raw.githubusercontent.com"
 };
 static String otaMirrorPath(uint8_t idx, const String& rel) {
-  if (idx == 0) return String("/https://raw.githubusercontent.com/") + OTA_REPO_OWNER + "/" + OTA_REPO_NAME + "/" + OTA_BRANCH + "/" + rel;
-  if (idx == 1) return String("/gh/") + OTA_REPO_OWNER + "/" + OTA_REPO_NAME + "@" + OTA_BRANCH + "/" + rel;
+  if (idx == 0) return String("/gh/") + OTA_REPO_OWNER + "/" + OTA_REPO_NAME + "@" + OTA_BRANCH + "/" + rel;
+  if (idx == 1) return String("/https://raw.githubusercontent.com/") + OTA_REPO_OWNER + "/" + OTA_REPO_NAME + "/" + OTA_BRANCH + "/" + rel;
   return String("/") + OTA_REPO_OWNER + "/" + OTA_REPO_NAME + "/" + OTA_BRANCH + "/" + rel;
 }
 #define OTA_VERSION_REL "firmware/version.json"
@@ -2747,6 +2747,9 @@ void loop() {
       }
     }
   }
+  // 顶栏时间每秒刷新 (秒数变化时只重绘顶栏)
+  if (gUiScreen == UI_SCR_DASH) uiClockTick();
+
   delay(1);
 }
 
