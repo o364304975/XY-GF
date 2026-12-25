@@ -24,6 +24,10 @@ ITEMS = [
     ("V_MINUS", "零下"),
     ("V_DEG", "度"),
     ("V_NO_DATA", "暂时无法获取天气数据"),
+    ("V_BATTERY", "剩余电量"),
+    ("V_PERCENT", "百分之"),
+    ("V_HUNDRED", "百"),
+    ("V_NO_BAT", "暂时无法获取电量数据"),
 ]
 
 # 和风天气 now.text 常见取值

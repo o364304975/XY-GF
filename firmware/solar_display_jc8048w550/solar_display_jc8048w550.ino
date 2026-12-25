@@ -1160,7 +1160,24 @@ static uint8_t lightTarget() {
   return b;
 }
 
+static bool gLightBlank = false;   // 升级写 Flash 期间临时熄背光 (写/擦 Flash 会短暂挂起 PSRAM, 避免画面滚动)
+
+// 临时熄灭/恢复背光 (不修改用户亮度配置; 期间 lightService 不会把背光重新点亮)
+static void lightBlank(bool on) {
+  gLightBlank = on;
+  if (!gLightReady) return;
+  if (on) {
+    ledcWrite(PIN_LCD_BL, 0);
+    gLightCur = 0;
+  } else {
+    uint8_t want = lightTarget();
+    ledcWrite(PIN_LCD_BL, (uint32_t)want * 1023 / 100);
+    gLightCur = want;
+  }
+}
+
 static void lightService(bool force) {
+  if (gLightBlank) return;                                       // 升级落盘熄屏期间不要自动恢复背光
   uint32_t now = millis();
   uint8_t want = lightTarget();
   if (!force && (int32_t)(now - gLightPreviewUntil) < 0) return;   // 预览期间保持预览亮度
@@ -1291,7 +1308,7 @@ static uint8_t voiceCondId(const String& text) {
   return V_C_36;   // 未知
 }
 
-// 播报: 叮咚 -> 今天是X月X日 星期X -> 天气XX -> 温度X度 (无天气数据时播"暂时无法获取天气数据")
+// 播报: 叮咚 -> 今天是X月X日 星期X -> 天气XX -> 温度X度 -> 剩余电量百分之X (报总览页的「电池容量」)
 static void speakWeather() {
   if (!gVoiceReady || gVoicePlaying) return;
   gVoicePlaying = true;
@@ -1336,8 +1353,40 @@ static void speakWeather() {
     seq[n++] = (uint8_t)V_NO_DATA;
   }
 
-  Serial.printf("[VOICE] speak: chime + date + weather(%s/%s) -> %d clips\n",
-                wvalid ? wtext.c_str() : "--", wtemp.c_str(), n);
+  // 剩余电量: 取总览页「逆变一体机」面板里的大号「电池容量」数值 (batteryCapacity), 与其他面板显示口径一致
+  bool batValid = false;
+  int batPct = 0;
+  if (gDataMux) xSemaphoreTake(gDataMux, portMAX_DELAY);
+  {
+    int invIdx = -1, meterIdx = -1, batIdx[MAX_DEVICES], batN = 0;
+    uiClassify(invIdx, meterIdx, batIdx, batN);
+    if (invIdx >= 0) {
+      const DeviceData& d = devData[invIdx];
+      double cap = 0;
+      if (d.ok && !d.stale && uiNum(d, {TXT_UI_K_BATCAP, "batteryCapacity"}, cap)) {
+        long v = lround(cap);
+        if (v < 0) v = 0;
+        if (v > 100) v = 100;
+        batPct = (int)v;
+        batValid = true;
+      }
+    }
+  }
+  if (gDataMux) xSemaphoreGive(gDataMux);
+  seq[n++] = (uint8_t)V_BATTERY;
+  if (batValid) {
+    seq[n++] = (uint8_t)V_PERCENT;
+    if (batPct >= 100) {
+      seq[n++] = (uint8_t)V_HUNDRED;
+    } else {
+      voicePushNum(seq, n, batPct);
+    }
+  } else {
+    seq[n++] = (uint8_t)V_NO_BAT;
+  }
+
+  Serial.printf("[VOICE] speak: chime + date + weather(%s/%s) + battery(%d%%) -> %d clips\n",
+                wvalid ? wtext.c_str() : "--", wtemp.c_str(), batValid ? batPct : -1, n);
   voicePlaySeq(seq, n);
   gVoicePlaying = false;
 }
@@ -2115,7 +2164,7 @@ static void handleSetup() {
 }
 
 // ============================ 系统信息 / 在线升级 (OTA) ============================
-static const char FW_VERSION[] = "2026.12.25.23";
+static const char FW_VERSION[] = "2026.12.25.25";
 #define OTA_REPO_OWNER "o364304975"
 #define OTA_REPO_NAME  "XY-GF"
 #define OTA_BRANCH     "main"
@@ -2169,6 +2218,56 @@ static bool otaVerNewer(const String& a, const String& b) {
   return false;
 }
 
+// 升级缓冲: 先把固件完整收到 PSRAM, 再一次性写入 Flash。
+// 原因: ESP32-S3 擦/写 Flash 时会短暂挂起 PSRAM 访问, RGB 面板(DMA/刷新缓冲)取数不及时会导致整屏滚动。
+// 接收阶段不写 Flash 画面稳定(可正常显示进度), 真正落盘时短暂熄灭背光遮住滚动, 写完立刻恢复背光显示结果。
+static uint8_t* gOtaRam = nullptr;
+static size_t   gOtaRamCap = 0;
+static volatile bool gOtaFlashing = false;
+static void otaRamFree() {
+  if (gOtaRam) { free(gOtaRam); gOtaRam = nullptr; }
+  gOtaRamCap = 0;
+}
+static bool otaRamAlloc(size_t cap) {
+  otaRamFree();
+  if (cap > 3145728UL) cap = 3145728UL;      // OTA 分区大小 (3MB)
+  gOtaRam = (uint8_t*)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!gOtaRam) { Serial.printf("[OTA] psram buffer alloc %u failed\n", (unsigned)cap); return false; }
+  gOtaRamCap = cap;
+  Serial.printf("[OTA] psram buffer %u KB ready\n", (unsigned)(cap / 1024));
+  return true;
+}
+// 把 PSRAM 里的固件写入 OTA 分区 (落盘期间熄背光)
+static bool otaFlashRam(const uint8_t* data, size_t len, String& err) {
+  gOtaFlashing = true;
+  lightBlank(true);
+  bool ok = false;
+  if (len == 0) {
+    err = "固件内容为空";
+  } else if (!Update.begin(len, U_FLASH)) {
+    err = String("无法写入升级分区: ") + Update.errorString();
+  } else {
+    size_t off = 0;
+    while (off < len) {
+      size_t chunk = len - off; if (chunk > 32768) chunk = 32768;
+      size_t wr = Update.write((uint8_t*)(data + off), chunk);
+      if (wr != chunk) { err = String("写入固件失败: ") + Update.errorString(); break; }
+      off += chunk;
+      delay(1);
+    }
+    if (off == len) {
+      if (!Update.end(true)) err = String("固件校验失败: ") + Update.errorString();
+      else ok = true;
+    } else {
+      Update.abort();
+    }
+  }
+  lightBlank(false);
+  gOtaFlashing = false;
+  Serial.printf("[OTA] flash ram %s: %u/%u bytes\n", ok ? "ok" : "fail", (unsigned)len, (unsigned)len);
+  return ok;
+}
+
 // 下载固件并写入另一个 OTA 分区 (HTTPS, 不校验证书; 支持 Content-Length 与 chunked)
 static bool otaDownload(const String& host, const String& path, String& err) {
   WiFiClientSecure c;
@@ -2206,15 +2305,29 @@ static bool otaDownload(const String& host, const String& path, String& err) {
   }
   if (encoded) { c.stop(); err = "升级包被压缩(Content-Encoding)"; return false; }
   const size_t totalGuess = contentLen > 0 ? (size_t)contentLen : (size_t)3100000;
-  if (!Update.begin(contentLen > 0 ? (size_t)contentLen : (size_t)UPDATE_SIZE_UNKNOWN, U_FLASH)) {
-    err = String("无法写入升级分区: ") + Update.errorString(); c.stop(); return false;
+  // 优先缓存到 PSRAM 再落盘; 分配失败时退化为边收边写并全程熄背光
+  bool ramMode = otaRamAlloc(totalGuess);
+  bool upBegun = false;
+  bool blanked = false;
+  if (!ramMode) {
+    lightBlank(true); blanked = true;
+    if (!Update.begin(contentLen > 0 ? (size_t)contentLen : (size_t)UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+      err = String("无法写入升级分区: ") + Update.errorString();
+      c.stop(); lightBlank(false); return false;
+    }
+    upBegun = true;
   }
   uint8_t buf[2048];
   size_t got = 0; uint32_t lastAct = millis();
   bool bad = false;
   auto putBytes = [&](const uint8_t* p, size_t n) -> bool {
-    size_t wr = Update.write((uint8_t*)p, n);
-    if (wr != n) { err = String("写入固件失败: ") + Update.errorString(); return false; }
+    if (ramMode) {
+      if (got + n > gOtaRamCap) { err = "固件超出升级分区容量"; return false; }
+      memcpy(gOtaRam + got, p, n);
+    } else {
+      size_t wr = Update.write((uint8_t*)p, n);
+      if (wr != n) { err = String("写入固件失败: ") + Update.errorString(); return false; }
+    }
     got += n; lastAct = millis();
     uint8_t pg = (uint8_t)((uint64_t)got * 100ULL / (uint64_t)totalGuess);
     if (pg > 99) pg = 99;
@@ -2283,9 +2396,28 @@ static bool otaDownload(const String& host, const String& path, String& err) {
     if (!bad && rem > 0) { err = String("固件下载不完整 ") + (unsigned)got + "/" + contentLen; bad = true; }
   }
   c.stop();
-  if (bad) { Update.abort(); return false; }
-  if (contentLen > 0 && got != (size_t)contentLen) { Update.abort(); err = String("固件下载不完整 ") + (unsigned)got + "/" + contentLen; return false; }
-  if (!Update.end(true)) { err = String("固件校验失败: ") + Update.errorString(); return false; }
+  if (bad) {
+    if (ramMode) otaRamFree();
+    else if (upBegun) { Update.abort(); lightBlank(false); }
+    return false;
+  }
+  if (contentLen > 0 && got != (size_t)contentLen) {
+    err = String("固件下载不完整 ") + (unsigned)got + "/" + contentLen;
+    if (ramMode) otaRamFree();
+    else if (upBegun) { Update.abort(); lightBlank(false); }
+    return false;
+  }
+  if (!ramMode) {
+    if (!Update.end(true)) { err = String("固件校验失败: ") + Update.errorString(); lightBlank(false); return false; }
+    if (blanked) lightBlank(false);
+    Serial.printf("[OTA] downloaded ok (direct): %u bytes from %s\n", (unsigned)got, host.c_str());
+    return true;
+  }
+  // 固件已完整收进 PSRAM: 熄背光短时落盘, 避免写 Flash 时画面滚动
+  String ferr;
+  bool ok = otaFlashRam(gOtaRam, got, ferr);
+  otaRamFree();
+  if (!ok) { err = ferr.length() ? ferr : String("固件写入失败"); return false; }
   Serial.printf("[OTA] downloaded ok: %u bytes from %s\n", (unsigned)got, host.c_str());
   return true;
 }
@@ -2369,38 +2501,86 @@ static void otaCheckAndUpdate(bool manual) {
 static bool   gOtaUpOk = false;
 static String gOtaUpErr;
 static size_t gOtaUpSize = 0;
+static size_t gOtaUpTotal = 0;      // 预估固件总大小 (Content-Length 去掉 multipart 头部开销)
 static bool   gOtaUpStarted = false;
+static bool   gOtaUpBlanked = false; // 退化模式: 边收边写时全程熄背光
+static size_t gOtaUpRamLen = 0;
 
 static void handleOtaUploadData() {
   HTTPUpload& up = server.upload();
   if (up.status == UPLOAD_FILE_START) {
-    gOtaUpOk = false; gOtaUpErr = ""; gOtaUpSize = 0; gOtaUpStarted = false;
-    Serial.printf("[OTA] local upload start: %s\n", up.filename.c_str());
-    if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) gOtaUpErr = String("无法开始升级: ") + Update.errorString();
-    else gOtaUpStarted = true;
+    gOtaUpOk = false; gOtaUpErr = ""; gOtaUpSize = 0; gOtaUpStarted = false; gOtaUpBlanked = false;
+    gOtaUpRamLen = 0;
+    otaRamFree();
+    int cl = server.header("Content-Length").toInt();
+    gOtaUpTotal = (cl > 300) ? (size_t)(cl - 300) : (size_t)0;
+    Serial.printf("[OTA] local upload start: %s (total~%u)\n", up.filename.c_str(), (unsigned)gOtaUpTotal);
+    // 优先缓存到 PSRAM: 接收阶段不写 Flash, 屏幕不会滚动, 还能正常显示进度遮罩
+    if (otaRamAlloc(3145728UL)) {
+      gOtaUpStarted = true;
+    } else {
+      // 退化: 边收边写, 全程熄背光遮住写 Flash 导致的滚屏
+      lightBlank(true); gOtaUpBlanked = true;
+      if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) gOtaUpErr = String("无法开始升级: ") + Update.errorString();
+      else gOtaUpStarted = true;
+    }
+    if (gOtaUpStarted) {
+      otaSet(3, 0, "正在接收新固件…");
+      gOtaUiActive = true; gOtaUiState = 3; gOtaUiProg = 0; gOtaUiText = "正在接收新固件…";
+      if (gUiScreen == UI_SCR_DASH) uiRender();       // 静态显示遮罩 (上传期间 loop 被 WebServer 占用, 进度在完成后显示结果)
+    }
   } else if (up.status == UPLOAD_FILE_WRITE) {
     if (!gOtaUpStarted) return;
-    gOtaUpSize += up.currentSize;
-    if (gOtaMux) xSemaphoreTake(gOtaMux, portMAX_DELAY);
-    if (gOtaUpSize / 4000 < 100) gOtaProgress = (uint8_t)(gOtaUpSize / 4000);
-    if (gOtaMux) xSemaphoreGive(gOtaMux);
-    if (Update.write(up.buf, up.currentSize) != up.currentSize) {
-      gOtaUpErr = String("写入固件失败: ") + Update.errorString();
-      gOtaUpStarted = false;
-      Update.abort();
+    if (gOtaRam) {
+      if (gOtaUpRamLen + up.currentSize > gOtaRamCap) {
+        gOtaUpErr = "固件超出升级分区容量";
+        gOtaUpStarted = false;
+        otaRamFree();
+        return;
+      }
+      if (up.currentSize) memcpy(gOtaRam + gOtaUpRamLen, up.buf, up.currentSize);
+      gOtaUpRamLen += up.currentSize;
+      gOtaUpSize = gOtaUpRamLen;
+    } else {
+      gOtaUpSize += up.currentSize;
+      if (Update.write(up.buf, up.currentSize) != up.currentSize) {
+        gOtaUpErr = String("写入固件失败: ") + Update.errorString();
+        gOtaUpStarted = false;
+        Update.abort();
+        return;
+      }
     }
+    if (gOtaMux) xSemaphoreTake(gOtaMux, portMAX_DELAY);
+    uint8_t pg = (uint8_t)(gOtaUpSize / 4000);
+    if (pg >= 100) pg = 99;
+    gOtaProgress = pg;
+    if (gOtaMux) xSemaphoreGive(gOtaMux);
   } else if (up.status == UPLOAD_FILE_END) {
-    if (gOtaUpStarted) {
-      if (Update.end(true)) {
+    if (gOtaRam && gOtaUpStarted) {
+      gOtaUpSize = gOtaUpRamLen;
+      String ferr;
+      if (otaFlashRam(gOtaRam, gOtaUpRamLen, ferr)) {
         gOtaUpOk = true;
         Serial.printf("[OTA] local upload ok: %u bytes\n", (unsigned)gOtaUpSize);
+      } else {
+        gOtaUpErr = ferr.length() ? ferr : String("固件写入失败");
+      }
+      otaRamFree();
+    } else if (gOtaUpStarted) {
+      if (Update.end(true)) {
+        gOtaUpOk = true;
+        Serial.printf("[OTA] local upload ok (direct): %u bytes\n", (unsigned)gOtaUpSize);
       } else gOtaUpErr = String("固件校验失败: ") + Update.errorString();
     } else if (!gOtaUpErr.length()) gOtaUpErr = "固件写入未开始";
     gOtaUpStarted = false;
+    if (gOtaUpBlanked) { lightBlank(false); gOtaUpBlanked = false; }
+    if (!gOtaUpOk) otaSet(5, 0, String("升级失败: ") + (gOtaUpErr.length() ? gOtaUpErr : String("写入失败")));
   } else if (up.status == UPLOAD_FILE_ABORTED) {
-    if (gOtaUpStarted) Update.abort();
-    gOtaUpStarted = false;
+    if (gOtaRam) { otaRamFree(); gOtaUpStarted = false; }
+    else if (gOtaUpStarted) { Update.abort(); gOtaUpStarted = false; }
+    if (gOtaUpBlanked) { lightBlank(false); gOtaUpBlanked = false; }
     if (!gOtaUpErr.length()) gOtaUpErr = "上传被中断";
+    otaSet(5, 0, String("升级失败: ") + gOtaUpErr);
     Serial.println("[OTA] local upload aborted");
   }
 }
@@ -2417,7 +2597,7 @@ static void handleOtaUploadDone() {
   server.send(200, "application/json; charset=utf-8", out);
   if (gOtaUpOk) {
     otaSet(4, 100, String("本地固件写入成功 ") + String((unsigned)(gOtaUpSize / 1024)) + "KB, 即将重启…");
-    gRebootAt = millis() + 1800;
+    gRebootAt = millis() + 2500;
   }
 }
 
@@ -2843,12 +3023,15 @@ void loop() {
   }
   // ---- 升级进度同步到显示屏: 网页手动检测 / 检测到新版本 / 下载写入 / 结果 都叠加显示在屏幕中央 ----
   {
-    static uint8_t  lastSt = 255, lastPg = 255;
+    static uint8_t  lastSt = 255;
+    static uint8_t  shownPg = 255;          // 已经画到屏幕上的进度
     static bool     surfacing = false;      // 本轮升级是否需要在屏幕上展示
     static uint32_t endMs = 0;              // 结果提示 (失败/已是最新) 的结束时刻
+    static uint32_t lastDrawMs = 0;         // 上次绘制遮罩时刻 (节流, 避免频繁整屏重绘拖慢升级)
     uint8_t st = gOtaState, pg = gOtaProgress;
     if (st == 1) surfacing = true;              // 网页端手动「检查更新」
     if (st == 3 || st == 4) surfacing = true;   // 检测到新版本 / 写入成功: 必须显示
+    if (st == 5 && gOtaUiActive) surfacing = true;   // 本地导入失败: 已弹出遮罩则显示失败原因 5 秒
     String msg;
     if (gOtaMux) xSemaphoreTake(gOtaMux, portMAX_DELAY);
     msg = gOtaMsg;
@@ -2861,21 +3044,28 @@ void loop() {
     if (surfacing && busy) show = true;
     else if (surfacing && result && (int32_t)(endMs - tnow) > 0) show = true;
     else if (surfacing) surfacing = false;               // 结果已显示完 -> 收起遮罩
+    bool stateChg = (!gOtaUiActive || st != lastSt || msg != gOtaUiText);
+    bool progChg  = (st == 3) && (pg != shownPg) &&
+                    ((int)pg >= (int)shownPg + 2 || (int32_t)(tnow - lastDrawMs) >= 900);
     if (show) {
-      if (!gOtaUiActive || st != lastSt || pg != lastPg || msg != gOtaUiText) {
+      // 状态/文案变化立即画; 下载进度按 ≥2% 或 ≥0.9s 节流刷新 (整屏绘制+刷屏较重, 画太勤会拖慢升级)
+      if ((stateChg || progChg) && !gOtaFlashing) {
         gOtaUiActive = true;
         gOtaUiState  = st;
         gOtaUiProg   = (st == 4) ? 100 : ((st == 3) ? pg : 0);
         gOtaUiText   = msg;
-        if (st != lastSt || pg == 0 || (pg % 10) == 0)
+        shownPg      = pg;
+        lastDrawMs   = tnow;
+        if (stateChg || pg == 0 || (pg % 10) == 0)
           Serial.printf("[OTA-UI] st=%u pg=%u %s\n", (unsigned)st, (unsigned)pg, msg.c_str());
         if (gUiScreen == UI_SCR_DASH) uiRender();
       }
-    } else if (gOtaUiActive) {
+    } else if (gOtaUiActive && !gOtaFlashing) {
       gOtaUiActive = false;
+      lastDrawMs = tnow;
       if (gUiScreen == UI_SCR_DASH) uiRender();
     }
-    lastSt = st; lastPg = pg;
+    lastSt = st;
   }
 
   // 顶栏时间每分钟刷新 (分钟变化时只重绘顶栏)
