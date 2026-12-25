@@ -233,7 +233,7 @@ struct WeatherData {
   String   temp, feels, text, icon, windDir, windScale, humidity, pressure;
   String   updateTime;              // "MM-DD HH:MM"
   String   error;                   // 最近一次失败原因 / "未配置"
-  WxDay    day[3];
+  WxDay    day[5];
   // 分钟降水 (12 个 5 分钟点, 单位 0.01mm)
   String   minSummary;
   uint8_t  minN = 0;
@@ -563,8 +563,11 @@ static bool pollDevice(WiFiClientSecure& client, uint8_t i, const String& apiKey
     d.lastOkMs = millis();
     updateStale(d);
   } else {
-    d.ok = false;
+    // 单次拉取失败 (429/超时/网络抖动) 不代表设备离线:
+    // 保留上一次的有效数据, 由数据自带时间戳 dataAge 判断是否真正离线 (超过 DATA_STALE_SEC 才置 stale)。
     d.error = err;
+    if (d.fields.empty()) d.ok = false;
+    updateStale(d);
   }
   devView[i] = d;
   uint32_t nFields = (uint32_t)d.fields.size();
@@ -630,10 +633,21 @@ static uint8_t pollAll() {
     }
   }
   client.stop();
-  gOnline = (okCount > 0);
-  if (gOnline) gLastOkMs = millis();
-  Serial.printf("[POLL] cycle done, ok=%u/%u, heap=%u\n",
-                okCount, cnt, (unsigned)ESP.getFreeHeap());
+  // 整体在线状态按"仍在使用期限内(未 stale)的设备数"判断, 避免单轮拉取失败让全部设备闪成离线
+  uint8_t liveCount = 0, totalCount = 0;
+  if (gDataMux) xSemaphoreTake(gDataMux, portMAX_DELAY);
+  for (uint8_t i = 0; i < cnt; ++i) {
+    if (!ids[i].length()) continue;
+    totalCount++;
+    updateStale(devData[i]);
+    devView[i] = devData[i];
+    if (devData[i].ok && !devData[i].stale) liveCount++;
+  }
+  if (gDataMux) xSemaphoreGive(gDataMux);
+  gOnline = (liveCount > 0);
+  if (okCount > 0) gLastOkMs = millis();
+  Serial.printf("[POLL] cycle done, ok=%u/%u live=%u/%u, heap=%u\n",
+                okCount, cnt, liveCount, totalCount, (unsigned)ESP.getFreeHeap());
   return okCount;
 }
 
@@ -928,14 +942,16 @@ static void pollWeather() {
       return true;
     };
 
-    // ---- 未来三天 (+ 今日天文: 日出日落/月相) ----
+    // ---- 未来五天 (7d 接口, 失败时回退 3d) + 今日天文: 日出日落/月相 ----
     {
       JsonDocument d3;
-      if (getDoc("/v7/weather/3d" + qs, d3)) {
+      bool okD = getDoc("/v7/weather/7d" + qs, d3);
+      if (!okD || d3["daily"].as<JsonArray>().size() == 0) okD = getDoc("/v7/weather/3d" + qs, d3);
+      if (okD) {
         JsonArray daily = d3["daily"].as<JsonArray>();
         int i = 0;
         for (JsonObject d : daily) {
-          if (i >= 3) break;
+          if (i >= 5) break;
           w.day[i].date = d["fxDate"] | "";
           w.day[i].text = d["textDay"] | "";
           w.day[i].tmax = d["tempMax"] | "";
@@ -2033,7 +2049,7 @@ static void handleSetup() {
 }
 
 // ============================ 系统信息 / 在线升级 (OTA) ============================
-static const char FW_VERSION[] = "2026.12.25.3";
+static const char FW_VERSION[] = "2026.12.25.4";
 #define OTA_REPO_OWNER "o364304975"
 #define OTA_REPO_NAME  "XY-GF"
 #define OTA_BRANCH     "main"

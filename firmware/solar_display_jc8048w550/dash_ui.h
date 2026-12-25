@@ -95,6 +95,7 @@ static const char TXT_UI_C_SOC[]      = "剩余电量";
 // 天气页文案
 static const char TXT_WX_TITLE[]    = "天气";
 static const char TXT_WX_FORECAST[] = "未来三天";
+static const char TXT_WX_FORECAST5[] = "未来五天";
 static const char TXT_WX_FEELS[]    = "体感";
 static const char TXT_WX_HUMI[]     = "湿度";
 static const char TXT_WX_WIND[]     = "风向";
@@ -791,41 +792,41 @@ static void uiDrawWeatherPage() {
   }
 
   // ================= 布局 (800x480, 顶栏 52, 底栏 456) =================
-  // 左列 x 10..282 (实况 + 时光机) | 中列 x 290..536 (分钟降水/空气质量/天气指数) | 右列 x 544..790 (未来三天/天气预警/天文)
+  // 左列 x 10..282 (实况整列拉到底) | 中列 x 290..536 (分钟降水/天气指数/天气预警) | 右列 x 544..790 (未来五天)
   const int LX = 10, LW = 272;
   const int MX = 290, MW = 246;
   const int RX = 544, RW = 246;
 
-  // ---------- 左列: 实况 (2x2 小格完整显示 湿度/风向/风力/气压) ----------
+  // ---------- 左列: 实况 (整列拉到底, 重新排版, 不压字) ----------
   {
-    int x = LX, y = 60, w = LW, h = 256;
+    int x = LX, y = 60, w = LW, h = 385;
     uiPanelFrame(x, y, w, h, true);
     String city = cfg.wCityName.length() ? cfg.wCityName : String("--");
     int cityW = min(uiTextW(UF30, city), 160);
-    uiText(UF30, U_TEXT, uiEllipsizeW(UF30, city, 160), x + 16, y + 22, UA_LEFT, UV_MID);
-    uiText(UF20, U_MUT, TXT_WX_TITLE, x + 16 + cityW + 10, y + 24, UA_LEFT, UV_MID);
-    if (wx.updateTime.length()) uiText(UF16, U_MUT, wx.updateTime, x + w - 14, y + 22, UA_RIGHT, UV_MID);
+    uiText(UF30, U_TEXT, uiEllipsizeW(UF30, city, 160), x + 18, y + 30, UA_LEFT, UV_MID);
+    uiText(UF20, U_MUT, TXT_WX_TITLE, x + 18 + cityW + 10, y + 33, UA_LEFT, UV_MID);
+    if (wx.updateTime.length()) uiText(UF16, U_MUT, wx.updateTime, x + w - 16, y + 32, UA_RIGHT, UV_MID);
 
     // 图标 + 大号温度
-    uiDrawWeatherIcon(x + 46, y + 50, 78, wx.icon.toInt());
+    uiDrawWeatherIcon(x + 70, y + 114, 100, wx.icon.toInt());
     String tempS = (wx.temp.length() ? wx.temp : String("--")) + "°";
     static const UiFontId FIT_T[3] = { UF76, UF52, UF38 };
-    UiFontId tf = uiFitFont(tempS, 138, 84, FIT_T, 3);
-    uiText(tf, U_TEXT, tempS, x + 132, y + 88, UA_LEFT, UV_MID);
+    UiFontId tf = uiFitFont(tempS, 128, 92, FIT_T, 3);
+    uiText(tf, U_TEXT, tempS, x + 138, y + 112, UA_LEFT, UV_MID);
 
     // 天气状况 + 体感
     String txt = wx.text.length() ? wx.text : String("--");
-    UiFontId wf = uiFitFont(txt, w - 120, 34, FIT_30_20, 3);
-    uiText(wf, U_ACC, uiEllipsizeW(wf, txt, w - 120), x + 16, y + 136, UA_LEFT, UV_MID);
+    UiFontId wf = uiFitFont(txt, w - 130, 40, FIT_30_20, 3);
+    uiText(wf, U_ACC, uiEllipsizeW(wf, txt, w - 130), x + 18, y + 190, UA_LEFT, UV_MID);
     if (wx.feels.length()) {
       String fs = String(TXT_WX_FEELS) + " " + wx.feels + "°";
-      uiText(UF20, U_MUT, fs, x + w - 14, y + 138, UA_RIGHT, UV_MID);
+      uiText(UF20, U_MUT, fs, x + w - 16, y + 193, UA_RIGHT, UV_MID);
     }
 
-    // 湿度 / 风向 / 风力 / 气压 (2x2 小格)
-    int gx = 8, gy = 6;
-    int cw = (w - 24 - gx) / 2, ch = 46;
-    int ox = x + 12, oy = y + 152;
+    // 湿度 / 风向 / 风力 / 气压 (2x2 小格, 大格子)
+    int gx = 10, gy = 10;
+    int cw = (w - 36 - gx) / 2, ch = 64;
+    int ox = x + 18, oy = y + 224;
     String humi = wx.humidity.length() ? (wx.humidity + "%") : String("-");
     String wdir = wx.windDir.length() ? wx.windDir : String("-");
     String wsc  = wx.windScale.length() ? (wx.windScale + TXT_WX_LEVEL) : String("-");
@@ -834,25 +835,6 @@ static void uiDrawWeatherPage() {
     uiMiniCell(ox + cw + gx, oy,         cw, ch, TXT_WX_WIND, wdir, U_TEXT, true);
     uiMiniCell(ox,          oy + ch + gy, cw, ch, TXT_WX_SCALE, wsc, U_TEXT, true);
     uiMiniCell(ox + cw + gx, oy + ch + gy, cw, ch, TXT_WX_PRESS, pres, U_TEXT, true);
-  }
-
-  // ---------- 左列: 天气指数 (生活指数, 较宽松 3 行) ----------
-  {
-    int x = LX, y = 324, w = LW, h = 121;
-    uiPanelFrame(x, y, w, h, true);
-    uiText(UF20, U_TITLE, TXT_WX_INDICES, x + 16, y + 22, UA_LEFT, UV_MID);
-    if (wx.idxN == 0) {
-      uiText(UF20, U_MUT, TXT_WX_NODATA, x + w / 2, y + 72, UA_CENTER, UV_MID);
-    } else {
-      int n = wx.idxN > 3 ? 3 : (int)wx.idxN;
-      for (int i = 0; i < n; ++i) {
-        int iy = y + 48 + i * 25;
-        String nm = wx.idx[i].name.length() ? wx.idx[i].name : String("--");
-        String ct = wx.idx[i].cat.length() ? wx.idx[i].cat : String("--");
-        uiText(UF20, U_MUT, uiEllipsizeW(UF20, nm, 104), x + 16, iy, UA_LEFT, UV_MID);
-        uiText(UF20, U_TEXT, uiEllipsizeW(UF20, ct, w - 16 - 16 - 110), x + w - 16, iy, UA_RIGHT, UV_MID);
-      }
-    }
   }
 
   // ---------- 中列: 分钟降水 ----------
@@ -882,66 +864,71 @@ static void uiDrawWeatherPage() {
     }
   }
 
-  // ---------- 中列: 空气质量 ----------
+  // ---------- 中列: 天气指数 (原空气质量位置, 3 行宽松显示) ----------
   {
-    int x = MX, y = 204, w = MW, h = 154;
+    int x = MX, y = 204, w = MW, h = 150;
     uiPanelFrame(x, y, w, h, true);
-    uiText(UF20, U_TITLE, TXT_WX_AIR, x + 14, y + 21, UA_LEFT, UV_MID);
-    if (!wx.airAqi.length()) {
-      uiText(UF20, U_MUT, TXT_WX_NOAIR, x + w / 2, y + 84, UA_CENTER, UV_MID);
+    uiText(UF20, U_TITLE, TXT_WX_INDICES, x + 16, y + 22, UA_LEFT, UV_MID);
+    if (wx.idxN == 0) {
+      uiText(UF20, U_MUT, TXT_WX_NODATA, x + w / 2, y + 82, UA_CENTER, UV_MID);
     } else {
-      uint16_t ac = uiAqiColor(wx.airAqi);
-      String aqiS = wx.airAqi;
-      String catS = wx.airCat.length() ? wx.airCat : String("--");
-      int aqiW = uiTextW(UF52, aqiS);
-      int catW = uiTextW(UF30, catS);
-      int totalW = aqiW + 12 + catW;
-      int sx = x + (w - totalW) / 2;
-      if (sx < x + 14) sx = x + 14;
-      int cy = y + 84;
-      uiText(UF52, ac, aqiS, sx, cy, UA_LEFT, UV_MID);
-      uiText(UF30, ac, catS, sx + aqiW + 12, cy, UA_LEFT, UV_MID);
-      String p1 = String("PM2.5 ") + (wx.pm25.length() ? wx.pm25 : "--");
-      String p2 = String("PM10 ") + (wx.pm10.length() ? wx.pm10 : "--");
-      uiText(UF20, U_MUT, p1, x + 16, y + 128, UA_LEFT, UV_MID);
-      uiText(UF20, U_MUT, p2, x + w - 14, y + 128, UA_RIGHT, UV_MID);
-    }
-  }
-
-  // ---------- 右列: 未来三天 ----------
-  {
-    int x = RX, y = 60, w = RW, h = 208;
-    uiPanelFrame(x, y, w, h, true);
-    uiText(UF20, U_TITLE, TXT_WX_FORECAST, x + 14, y + 21, UA_LEFT, UV_MID);
-    bool anyDay = false;
-    for (int i = 0; i < 3; ++i) if (wx.day[i].date.length()) { anyDay = true; break; }
-    if (!anyDay) {
-      uiText(UF20, U_MUT, TXT_WX_NODAYS, x + w / 2, y + h / 2, UA_CENTER, UV_MID);
-    } else {
-      const char* dayLabel[3] = { TXT_WX_TODAY, TXT_WX_TOMORROW, TXT_WX_DAYAFTER };
-      int rowH = 49, gap = 5, sy = y + 38;
-      for (int i = 0; i < 3; ++i) {
-        int ry = sy + i * (rowH + gap);
-        canvas.fillRoundRect(x + 12, ry, w - 24, rowH, 8, U_IN);
-        canvas.drawRoundRect(x + 12, ry, w - 24, rowH, 8, U_LINE);
-        String dt = wx.day[i].date;
-        if (dt.length() >= 10) dt = dt.substring(5, 7) + "/" + dt.substring(8, 10);
-        uiText(UF16, U_TEXT, dayLabel[i], x + 22, ry + 15, UA_LEFT, UV_MID);
-        uiText(UF16, U_MUT, dt, x + 22, ry + 34, UA_LEFT, UV_MID);
-        String tx = wx.day[i].text;
-        UiFontId cf = uiFitFont(tx, 78, 26, FIT_30_20, 3);
-        uiText(cf, U_ACC, uiEllipsizeW(cf, tx, 78), x + 108, ry + rowH / 2, UA_CENTER, UV_MID);
-        String hi = (wx.day[i].tmax.length() ? wx.day[i].tmax : String("--")) + "°";
-        String lo = (wx.day[i].tmin.length() ? wx.day[i].tmin : String("--")) + "°";
-        uiText(UF24, U_WARN, uiEllipsizeW(UF24, hi, 60), x + w - 14, ry + 15, UA_RIGHT, UV_MID);
-        uiText(UF20, U_ACC, uiEllipsizeW(UF20, lo, 60), x + w - 14, ry + 35, UA_RIGHT, UV_MID);
+      int n = wx.idxN > 3 ? 3 : (int)wx.idxN;
+      for (int i = 0; i < n; ++i) {
+        int iy = y + 58 + i * 30;
+        String nm = wx.idx[i].name.length() ? wx.idx[i].name : String("--");
+        String ct = wx.idx[i].cat.length() ? wx.idx[i].cat : String("--");
+        uiText(UF20, U_MUT, uiEllipsizeW(UF20, nm, 104), x + 16, iy, UA_LEFT, UV_MID);
+        uiText(UF20, U_TEXT, uiEllipsizeW(UF20, ct, w - 16 - 16 - 110), x + w - 16, iy, UA_RIGHT, UV_MID);
       }
     }
   }
 
-  // ---------- 右列: 天气预警 ----------
+  // ---------- 右列: 未来五天 ----------
   {
-    int x = RX, y = 276, w = RW, h = 80;
+    int x = RX, y = 60, w = RW, h = 385;
+    uiPanelFrame(x, y, w, h, true);
+    uiText(UF20, U_TITLE, TXT_WX_FORECAST5, x + 14, y + 21, UA_LEFT, UV_MID);
+    bool anyDay = false;
+    for (int i = 0; i < 5; ++i) if (wx.day[i].date.length()) { anyDay = true; break; }
+    if (!anyDay) {
+      uiText(UF20, U_MUT, TXT_WX_NODAYS, x + w / 2, y + h / 2, UA_CENTER, UV_MID);
+    } else {
+      static const char* const dayLabel3[3] = { TXT_WX_TODAY, TXT_WX_TOMORROW, TXT_WX_DAYAFTER };
+      static const char* const wkCn[7] = { "周日", "周一", "周二", "周三", "周四", "周五", "周六" };
+      int rowH = 61, gap = 6, sy = y + 42;
+      for (int i = 0; i < 5; ++i) {
+        if (!wx.day[i].date.length()) continue;
+        int ry = sy + i * (rowH + gap);
+        canvas.fillRoundRect(x + 12, ry, w - 24, rowH, 8, U_IN);
+        canvas.drawRoundRect(x + 12, ry, w - 24, rowH, 8, U_LINE);
+        String dtFull = wx.day[i].date;
+        String dt = dtFull;
+        if (dt.length() >= 10) dt = dt.substring(5, 7) + "/" + dt.substring(8, 10);
+        String lbl = (i < 3) ? String(dayLabel3[i]) : String("--");
+        if (i >= 3 && dtFull.length() >= 10) {
+          int Y = dtFull.substring(0, 4).toInt(), M = dtFull.substring(5, 7).toInt(), D = dtFull.substring(8, 10).toInt();
+          static const int t[12] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
+          int yy = Y - (M < 3 ? 1 : 0);
+          int wd = (yy + yy / 4 - yy / 100 + yy / 400 + t[M - 1] + D) % 7;
+          if (wd < 0) wd += 7;
+          lbl = wkCn[wd];
+        }
+        uiText(UF16, U_TEXT, lbl, x + 22, ry + 18, UA_LEFT, UV_MID);
+        uiText(UF16, U_MUT, dt, x + 22, ry + 40, UA_LEFT, UV_MID);
+        String tx = wx.day[i].text;
+        UiFontId cf = uiFitFont(tx, 78, 30, FIT_30_20, 3);
+        uiText(cf, U_ACC, uiEllipsizeW(cf, tx, 78), x + 108, ry + rowH / 2, UA_CENTER, UV_MID);
+        String hi = (wx.day[i].tmax.length() ? wx.day[i].tmax : String("--")) + "°";
+        String lo = (wx.day[i].tmin.length() ? wx.day[i].tmin : String("--")) + "°";
+        uiText(UF24, U_WARN, uiEllipsizeW(UF24, hi, 60), x + w - 14, ry + 18, UA_RIGHT, UV_MID);
+        uiText(UF20, U_ACC, uiEllipsizeW(UF20, lo, 60), x + w - 14, ry + 40, UA_RIGHT, UV_MID);
+      }
+    }
+  }
+
+  // ---------- 中列: 天气预警 (天气指数下面) ----------
+  {
+    int x = MX, y = 362, w = MW, h = 83;
     uiPanelFrame(x, y, w, h, true);
     uiText(UF16, U_TITLE, TXT_WX_ALERT, x + 12, y + 14, UA_LEFT, UV_MID);
     if (wx.alertCount == 0 || !wx.alertTitle.length()) {
@@ -949,34 +936,11 @@ static void uiDrawWeatherPage() {
     } else {
       uint16_t ac = uiAlertColor(wx.alertColor);
       UiFontId af = uiFitFont(wx.alertTitle, w - 24, 28, FIT_24_16, 3);
-      uiText(af, ac, uiEllipsizeW(af, wx.alertTitle, w - 24), x + 12, y + 50, UA_LEFT, UV_MID);
+      uiText(af, ac, uiEllipsizeW(af, wx.alertTitle, w - 24), x + 12, y + 52, UA_LEFT, UV_MID);
       if (wx.alertCount > 1) {
         String more = String("共 ") + String(wx.alertCount) + "条";
         uiText(UF16, U_MUT, more, x + w - 12, y + 15, UA_RIGHT, UV_MID);
       }
-    }
-  }
-
-  // ---------- 天文 (向左扩展, 日出/日落/月相/月出 一行显示) ----------
-  {
-    int x = MX, y = 364, w = RX + RW - MX, h = 81;
-    uiPanelFrame(x, y, w, h, true);
-    uiText(UF16, U_TITLE, TXT_WX_ASTRO, x + 14, y + 14, UA_LEFT, UV_MID);
-    String sr = wx.sunrise.length() ? wx.sunrise : String("--:--");
-    String ss = wx.sunset.length()  ? wx.sunset  : String("--:--");
-    String mp = wx.moonPhase.length() ? wx.moonPhase : String("--");
-    String mr = wx.moonrise.length() ? wx.moonrise : String("--:--");
-    const char* labs[4] = { TXT_WX_SUNRISE, TXT_WX_SUNSET, TXT_WX_MOON, TXT_WX_MOONRISE };
-    String vals[4] = { sr, ss, mp, mr };
-    uint16_t cols[4] = { U_TEXT, U_WARN, U_TEXT, U_TEXT };
-    int slotW = (w - 28) / 4;
-    int ly = y + 54;
-    for (int i = 0; i < 4; ++i) {
-      int sx = x + 14 + i * slotW;
-      uiText(UF20, U_MUT, labs[i], sx, ly, UA_LEFT, UV_MID);
-      int lw = uiTextW(UF20, labs[i]) + 8;
-      UiFontId vf = uiFitFont(vals[i], slotW - lw - 4, 26, FIT_24_16, 3);
-      uiText(vf, cols[i], uiEllipsizeW(vf, vals[i], slotW - lw - 4), sx + lw, ly, UA_LEFT, UV_MID);
     }
   }
 }
