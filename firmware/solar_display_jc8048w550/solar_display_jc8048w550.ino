@@ -1491,17 +1491,14 @@ static void touchPoll() {
       Serial.printf("[TP] tap (%u,%u)\n", gTpLX, gTpLY);
       if (gUiScreen == UI_SCR_DASH) {
         if (gTpLY >= UI_H - 36) {
-          // 底部页码区: 点哪个指示条切到哪一页 (点在中间空白处按比例选页)
+          // 底部页码区: 只有精确点中 4 个指示条圆点才切页; 点在其它位置只重置无操作计时, 不切页
           int p = uiPageDotAt(gTpLX);
-          if (p < 0) p = (int)gTpLX * UI_PAGES / UI_W;
-          uiSetPage((uint8_t)p);
+          if (p >= 0) uiSetPage((uint8_t)p);
         } else if (gUiPage == 3 && uiCalTap(gTpLX, gTpLY)) {
           // 万年历页: 上一月 / 下一月 / 今天 按钮 (内部已重绘)
-        } else if (gTpLX <= 40) {
-          uiSwitchPage(false);                        // 左边缘: 上一页
-        } else if (gTpLX >= UI_W - 40) {
-          uiSwitchPage(true);                         // 右边缘: 下一页
         }
+        // 其余区域任意点击只算「正在操作」, 不切页 (翻页请左右滑动或点底部圆点),
+        // 避免点屏幕重置倒计时时误触边缘/底部而跳回默认页。
       }
     }
   }
@@ -2054,7 +2051,7 @@ static void handleSetup() {
 }
 
 // ============================ 系统信息 / 在线升级 (OTA) ============================
-static const char FW_VERSION[] = "2026.12.25.12";
+static const char FW_VERSION[] = "2026.12.25.13";
 #define OTA_REPO_OWNER "o364304975"
 #define OTA_REPO_NAME  "XY-GF"
 #define OTA_BRANCH     "main"
