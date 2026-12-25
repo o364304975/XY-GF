@@ -796,7 +796,6 @@ static void uiDrawWeatherPage() {
     int cityW = min(uiTextW(UF30, city), 160);
     uiText(UF30, U_TEXT, uiEllipsizeW(UF30, city, 160), x + 18, y + 30, UA_LEFT, UV_MID);
     uiText(UF20, U_MUT, TXT_WX_TITLE, x + 18 + cityW + 10, y + 33, UA_LEFT, UV_MID);
-    if (wx.updateTime.length()) uiText(UF16, U_MUT, wx.updateTime, x + w - 16, y + 32, UA_RIGHT, UV_MID);
 
     // 图标 + 大号温度
     uiDrawWeatherIcon(x + 70, y + 114, 100, wx.icon.toInt());

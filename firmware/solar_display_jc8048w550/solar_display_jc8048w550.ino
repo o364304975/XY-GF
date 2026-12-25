@@ -268,6 +268,7 @@ static volatile bool gWxDirty     = false;   // 天气数据已更新 (当前在
 static uint32_t   gWxLastMs    = 0;          // 上次拉取天气的 millis (仅网络任务访问)
 static uint32_t   gWxOkMs      = 0;          // 上次天气成功的 millis
 static uint32_t   gLastPollMs  = 0;          // 上次设备轮询开始的 millis (仅网络任务访问)
+static uint32_t   gApiNextMs   = 0;          // 下一次允许向开放 API 发请求的 millis (全局限频, 仅网络任务访问)
 static constexpr uint32_t WX_PERIOD_MS = 10UL * 60UL * 1000UL;   // 天气 10 分钟刷新一次
 static bool       gVoiceTestPending = false; // 网页点「试听」后立即播报
 static RunMode    gMode        = MODE_STA;
@@ -451,6 +452,7 @@ static bool apiFetch(WiFiClientSecure& client, const String& key, const String& 
   HTTPClient https;
   https.setConnectTimeout(6000);
   https.setTimeout(10000);
+  client.stop();   // 强制新建连接: 复用已被对端关闭的旧连接会得到 connection refused
   String url = String("https://") + base + "/open/devices/" + deviceId + "/data";
   if (!https.begin(client, url)) { err = "HTTPClient 初始化失败"; return false; }
   https.addHeader("X-API-Key", key);
@@ -537,14 +539,23 @@ static void idleDelay(uint32_t ms) {
   if (ms) delay(ms);
 }
 
+// 开放 API 限频: 每秒最多 1 次请求; 所有请求 (含重试) 发出前统一在此排队,
+// 保证任意两次请求起点间隔 >= 1.25 秒, 避免 429 级联和服务器拒连
+static void apiPaceWait() {
+  uint32_t t = millis();
+  if ((int32_t)(gApiNextMs - t) > 0) idleDelay(gApiNextMs - t);
+  gApiNextMs = millis() + 1250UL;
+}
+
 static bool pollDevice(WiFiClientSecure& client, uint8_t i, const String& apiKey, const String& devId, const char* base) {
   DeviceData& d = devData[i];
   String payload, err;
+  apiPaceWait();
   bool ok = apiFetch(client, apiKey, devId, base, payload, err);
-  // 开放 API 限频: 每秒最多请求一次, 触发 429 时等 1.4 秒重试一次
-  if (!ok && payload.indexOf("429") >= 0) {
-    Serial.printf("[POLL] %s 429 rate limited, retry after 1.4s\n", devId.c_str());
-    idleDelay(1400);
+  // 失败重试 (429 限频 / connection refused / 超时抖动): 统一走限频排队, 最多再试 2 次
+  for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
+    Serial.printf("[POLL] %s fail (%s), retry %d\n", devId.c_str(), err.c_str(), attempt + 1);
+    apiPaceWait();
     ok = apiFetch(client, apiKey, devId, base, payload, err);
   }
   std::vector<KV> fields;
@@ -611,7 +622,6 @@ static uint8_t pollAll() {
   client.setCACert(CA_BUNDLE);
   client.setHandshakeTimeout(12);
   const char* base = region ? BASE_OVERSEAS : BASE_CN;
-  uint32_t nextSlot = millis();          // 下一次请求允许发出的最早时刻
   for (uint8_t i = 0; i < cnt; ++i) {
     if (!ids[i].length()) continue;
     bool ok = pollDevice(client, i, apiKey, ids[i], base);
@@ -623,15 +633,6 @@ static uint8_t pollAll() {
       msg = gLastError;
       if (gDataMux) xSemaphoreGive(gDataMux);
       (void)msg;
-    }
-    // 限频: 每秒最多请求一次 (按请求发出时刻间隔 1.2 秒排程)
-    bool hasMore = false;
-    for (uint8_t j = i + 1; j < cnt; ++j) if (ids[j].length()) { hasMore = true; break; }
-    if (hasMore) {
-      nextSlot += 1200;
-      uint32_t t = millis();
-      if ((int32_t)(nextSlot - t) > 0) idleDelay(nextSlot - t);
-      else nextSlot = t;
     }
   }
   client.stop();
@@ -2051,7 +2052,7 @@ static void handleSetup() {
 }
 
 // ============================ 系统信息 / 在线升级 (OTA) ============================
-static const char FW_VERSION[] = "2026.12.25.9";
+static const char FW_VERSION[] = "2026.12.25.11";
 #define OTA_REPO_OWNER "o364304975"
 #define OTA_REPO_NAME  "XY-GF"
 #define OTA_BRANCH     "main"
