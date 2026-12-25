@@ -1,0 +1,17 @@
+# 忽略编译产物 / 临时文件 / 备份
+firmware/build*/
+firmware/tmp_setwifi/
+firmware/*.log
+firmware/*.txt
+*.bak
+*.bak[0-9]*
+tools/flow_out/
+tools/grab_out/
+tools/fontgen/
+tools/font_gen/*.log
+tools/voice_gen/*.log
+tools/jc_pdf/
+_tmp/
+.workbuddy/
+*.pyc
+__pycache__/

@@ -1,2 +1,124 @@
-# XY-GF
-ESP32-S3 光伏储能多设备看板 / 天气显示固件
+# XY-GF · ESP32-S3 光伏储能看板 / 天气显示屏
+
+基于 **ESP32-S3-WROOM-1 (16MB Flash / 8MB OPI PSRAM)** 的 800×480 彩色触摸屏固件：
+光伏储能多设备看板 + 和风天气全屏天气页 + 万年历 + 语音播报 + 网页配置 + 在线/本地固件升级。
+
+## 硬件
+
+| 项目 | 参数 |
+| --- | --- |
+| 主控 | ESP32-S3-WROOM-1，16MB Flash，8MB OPI PSRAM |
+| 屏幕 | ST7262 800×480 RGB565 并口 RGB，12MHz（bounce 800×20） |
+| 触摸 | GT911（I2C SDA=19 / SCL=20 / RST=38，地址 0x5D） |
+| 功放 | I2S（DOUT=17 / BCLK=0 / LRC=18） |
+| 背光 | GPIO2（LEDC PWM 调光） |
+| 烧录 | USB 串口（CH340），115200/460800 |
+
+## 功能
+
+- **看板第 1 屏 · 总览**：逆变一体机 / 电表实时字段，电池容量大数字卡片。
+- **看板第 2 屏 · 电池组**：多电池组电压 / 功率 / 剩余电量。
+- **看板第 3 屏 · 天气**（和风天气）：
+  - 天气实况（温度 / 天气状况 / 体感 / 湿度 / 风向 / 风力 / 气压）
+  - 分钟降水（未来 2 小时 5 分钟粒度柱状图）
+  - 空气质量（AQI / 等级 / 首要污染物 / PM2.5 / PM10）
+  - 未来三天预报、天气预警、天气指数、天文（日出 / 日落 / 月相 / 月出）
+  - 时光机（昨日实况：天气 / 高低温 / 降水 / 湿度）
+- **看板第 4 屏 · 万年历**：公历 / 农历 / 节气 / 节日倒计时。
+- **顶栏**：日期、星期、时间（按可用空间自动选 30/24/20px 微软雅黑），右侧在线设备数与更新时间。
+- **WEB 配置页**（设备 IP 的 80 端口）：
+  - 设备管理 / 天气配置（城市搜索自动带经纬度）/ 显示与语音 / 默认界面与超时返回
+  - **系统升级**：系统信息、在线自动升级（每 6 小时自动检测）、手动检测升级、本地导入固件（.bin）、设备重启、恢复出厂设置
+- **默认界面与超时返回**：可设置默认第几屏（0~3）与无操作超时时间（1~10 分钟，0=关闭），超时自动返回默认屏。
+- **OTA 双分区**：`app0 @0x10000` / `app1 @0x310000`（各 3MB），NVS/otadata 与旧 `huge_app` 布局一致，升级不丢配置。
+
+## 目录结构
+
+```
+firmware/
+  solar_display_jc8048w550/   固件源码（Arduino ESP32 core）
+    solar_display_jc8048w550.ino  主程序（网络/天气/OTA/WEB/语音）
+    dash_ui.h                     800×480 界面绘制（看板/天气/万年历/顶栏）
+    web_page.h                    内嵌 WEB 配置页（HTML/CSS/JS）
+    ui_text.h / ui_font.h / ui_fb16.h  字库（微软雅黑 30px/16px，zlib 压缩存 Flash，启动解压到 PSRAM）
+    miniz*.h/.c                   zlib 解压（符号重命名 wxtinfl_* 避免与 ROM 冲突）
+    calendar_data.h               万年历农历数据
+    voice_data.h                  语音播报音频（u-law）
+    field_cn.h                    设备字段中文名映射
+    partitions.csv                16MB 双 OTA 分区表
+  release/                        发布固件
+    solar_display_jc8048w550_app.bin        应用固件（OTA 用，烧录到 0x10000）
+    solar_display_jc8048w550_merged.bin     整包 16MB（烧录到 0x0）
+    solar_display_jc8048w550_bootloader.bin 引导程序（0x0）
+    solar_display_jc8048w550_partitions.bin 分区表（0x8000）
+    boot_app0.bin                           OTA 初始数据（0xe000）
+  version.json                    在线升级版本清单
+tools/
+  font_gen/                       字库生成脚本（gen_font.py / gen_fb16.py / city_chars.txt）
+  voice_gen/gen_voice.py          语音合成脚本
+  cal_gen/gen_cal.py              农历数据生成脚本
+  raw565_to_png.py                /api/screen 原始 RGB565 抓图转 PNG
+bridge/bridge.py                  调试桥接脚本
+```
+
+## 编译
+
+Arduino CLI + esp32 core（`esp32:esp32:esp32s3`），依赖库：`LovyanGFX`、`ArduinoJson`。
+
+```bash
+arduino-cli compile \
+  --fqbn "esp32:esp32:esp32s3:CDCOnBoot=default,FlashSize=16M,PSRAM=opi,PartitionScheme=huge_app" \
+  --library <path>/LovyanGFX --library <path>/ArduinoJson \
+  --build-path firmware/build_s3 \
+  firmware/solar_display_jc8048w550
+```
+
+> sketch 目录自带 `partitions.csv`，Arduino 会自动优先使用它（双 3MB OTA 分区）。
+
+## 烧录
+
+整包烧录（会清空 NVS 配置）：
+
+```bash
+esptool --chip esp32s3 -p COM19 -b 460800 write_flash 0x0 firmware/release/solar_display_jc8048w550_merged.bin
+```
+
+保留配置升级（分区表与旧布局一致时只需写 app）：
+
+```bash
+esptool --chip esp32s3 -p COM19 -b 460800 write_flash 0x10000 firmware/release/solar_display_jc8048w550_app.bin
+```
+
+## 在线升级（OTA）
+
+设备每 6 小时自动检查一次，也可在 WEB「系统升级」页手动检测或本地上传 `.bin`。
+
+版本清单 `firmware/version.json`：
+
+```json
+{
+  "version": "2026.12.25.3",
+  "file": "firmware/release/solar_display_jc8048w550_app.bin"
+}
+```
+
+- 版本号格式：点分数字，如 `2026.12.25.3`；仅当远端版本 **大于** 当前固件版本时升级。
+- 下载源按顺序自动尝试镜像：`cdn.jsdelivr.net` → `ghproxy.net` → `raw.githubusercontent.com`。
+- 升级包必须是 **应用固件**（`*_app.bin`，不是 merged.bin），写入另一个 OTA 分区后自动重启生效。
+
+## WEB 接口（部分）
+
+| 路径 | 方法 | 说明 |
+| --- | --- | --- |
+| `/api/status` | GET | 设备 / 天气 / 界面状态 |
+| `/api/sysinfo` | GET | 系统信息 + OTA 状态 |
+| `/api/ota/check` | POST | 立即检测升级 |
+| `/api/ota_upload` | POST | multipart 上传固件 `.bin`（字段名 `file`） |
+| `/api/factory` | POST | 恢复出厂设置（清空 NVS 并重启进入配网） |
+| `/api/screen?page=N` | GET | 返回当前屏幕 800×480 RGB565 原始像素（调试） |
+| `/api/page?n=N` | GET | 切换看板页面 |
+
+## 配网
+
+- 首次使用 / 恢复出厂后设备开启热点 `XIYUAN-GFZN`（开放），浏览器访问 `http://192.168.4.1/` 完成 Wi-Fi、API Key 与设备配置。
+- 正常联网后访问设备 IP（如 `http://192.168.11.100/`）。
