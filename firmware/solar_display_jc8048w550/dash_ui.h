@@ -444,14 +444,6 @@ static void uiTopBar(const char* overrideStat, uint16_t overrideCol) {
       if (devView[i].ok && !devView[i].stale) liveN++;
     if (liveN > 0) {
       s = String(TXT_UI_ONLINE) + " " + String(liveN) + "/" + String(cfg.devCount) + " " + TXT_UI_TAI;
-      time_t tnow = time(nullptr);
-      if (gLastOkMs && tnow > 1700000000) {
-        struct tm tmv = {};
-        localtime_r(&tnow, &tmv);
-        char hh[16];
-        snprintf(hh, sizeof(hh), "%02d:%02d:%02d", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
-        s += String(" · ") + TXT_UI_UPDATED + " " + hh;
-      }
       col = U_OK;
     } else {
       s = TXT_UI_OFFLINE; col = U_ERR;
@@ -475,7 +467,7 @@ static void uiTopBar(const char* overrideStat, uint16_t overrideCol) {
     parts[n] = b; cols[n++] = U_TEXT;
     static const char* WK[7] = { "星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六" };
     parts[n] = WK[tv.tm_wday % 7]; cols[n++] = U_ACC;
-    snprintf(b, sizeof(b), "%02d:%02d:%02d", tv.tm_hour, tv.tm_min, tv.tm_sec);
+    snprintf(b, sizeof(b), "%02d:%02d", tv.tm_hour, tv.tm_min);
     parts[n] = b; cols[n++] = U_TEXT;
   } else {
     parts[n] = "等待网络对时"; cols[n++] = U_MUT;
@@ -678,7 +670,6 @@ static void uiDrawBatteryPage() {
 // 简易天气图标 (cx,cy 中心, sz 直径)
 static void uiDrawWeatherIcon(int cx, int cy, int sz, int ic) {
   int r = sz / 2;
-  bool night = (ic >= 150 && ic < 200) || (ic >= 350 && ic < 400);
   bool sun   = (ic == 100 || ic == 150);
   bool partly = (ic == 101 || ic == 102 || ic == 103 || ic == 151 || ic == 152 || ic == 153);
   bool rain  = (ic >= 300 && ic < 400);
@@ -697,7 +688,7 @@ static void uiDrawWeatherIcon(int cx, int cy, int sz, int ic) {
       canvas.drawLine(x1, y1, x2, y2, U_WARN);
       canvas.drawLine(x1 + 1, y1, x2 + 1, y2, U_WARN);
     }
-    canvas.fillCircle(sx, sy, sr, night ? U_CLOUD : U_WARN);
+    canvas.fillCircle(sx, sy, sr, U_WARN);
   }
   if (sun) return;
 
@@ -916,12 +907,14 @@ static void uiDrawWeatherPage() {
         uiText(UF16, U_TEXT, lbl, x + 22, ry + 18, UA_LEFT, UV_MID);
         uiText(UF16, U_MUT, dt, x + 22, ry + 40, UA_LEFT, UV_MID);
         String tx = wx.day[i].text;
+        // 今天这一行与左侧实况保持一致 (避免左侧「晴」/ 右侧「今天 多云」矛盾)
+        if (i == 0 && wx.text.length()) tx = wx.text;
         UiFontId cf = uiFitFont(tx, 78, 30, FIT_30_20, 3);
         uiText(cf, U_ACC, uiEllipsizeW(cf, tx, 78), x + 108, ry + rowH / 2, UA_CENTER, UV_MID);
         String hi = (wx.day[i].tmax.length() ? wx.day[i].tmax : String("--")) + "°";
         String lo = (wx.day[i].tmin.length() ? wx.day[i].tmin : String("--")) + "°";
-        uiText(UF24, U_WARN, uiEllipsizeW(UF24, hi, 60), x + w - 14, ry + 18, UA_RIGHT, UV_MID);
-        uiText(UF20, U_ACC, uiEllipsizeW(UF20, lo, 60), x + w - 14, ry + 40, UA_RIGHT, UV_MID);
+        uiText(UF24, U_WARN, uiEllipsizeW(UF24, hi, 60), x + w - 24, ry + 18, UA_RIGHT, UV_MID);
+        uiText(UF20, U_ACC, uiEllipsizeW(UF20, lo, 60), x + w - 24, ry + 40, UA_RIGHT, UV_MID);
       }
     }
   }
@@ -1154,7 +1147,7 @@ static void uiDrawFooter() {
     canvas.fillRoundRect(sx + i * (dw + dg), cy - dh / 2, dw, dh, 3, (i == gUiPage) ? U_ACC : U_LINE);
   }
 
-  uiText(UF20, U_MUT, TXT_UI_SWIPE, UI_W - 18, cy, UA_RIGHT, UV_MID);
+  uiText(UF16, U_MUT, TXT_UI_SWIPE, UI_W - 18, cy, UA_RIGHT, UV_MID);
 }
 
 // 底部页面指示条: 返回触点 x 落在第几个指示条上 (0..UI_PAGES-1), 不在范围内返回 -1
@@ -1191,20 +1184,21 @@ static void uiRender() {
   flushCanvas();
 }
 
-// 秒级刷新: 仅当秒数变化时重绘顶栏 (时间每秒跳动), 不重绘整页, 避免闪烁与卡顿
+// 分钟级刷新: 仅当分钟变化时重绘顶栏 (时间显示 HH:MM, 不显示秒), 不重绘整页
 static void uiClockTick() {
-  static int lastSec = -1;
+  static int lastMin = -1;
   static uint32_t lastChkMs = 0;
   if (!gUiReady || gUiScreen != UI_SCR_DASH) return;
   uint32_t nowMs = millis();
-  if (nowMs - lastChkMs < 100) return;      // 100ms 轮询一次即可, 避免频繁取系统时间
+  if (nowMs - lastChkMs < 500) return;      // 500ms 轮询一次即可
   lastChkMs = nowMs;
   time_t t = time(nullptr);
   if (t <= 1700000000) return;              // 尚未对时
   struct tm tv = {};
   localtime_r(&t, &tv);
-  if (tv.tm_sec == lastSec) return;
-  lastSec = tv.tm_sec;
+  int curMin = tv.tm_hour * 60 + tv.tm_min;
+  if (curMin == lastMin) return;
+  lastMin = curMin;
   if (gDataMux) xSemaphoreTake(gDataMux, portMAX_DELAY);
   uiTopBar(nullptr, 0);                     // 内部会先填充 0..52 区域
   if (gDataMux) xSemaphoreGive(gDataMux);

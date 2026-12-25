@@ -577,6 +577,7 @@ static bool pollDevice(WiFiClientSecure& client, uint8_t i, const String& apiKey
 
   if (!ok) {
     Serial.printf("[POLL] %u/%u %s fail: %s\n", i + 1, (unsigned)cfg.devCount, devId.c_str(), err.c_str());
+    gNetDirty = true;          // 单台返回即刷新屏幕, 不必等整轮结束
     return false;
   }
   Serial.printf("[POLL] %u/%u %s ok, %u fields, dataAge=%ds%s, heap=%u\n",
@@ -585,6 +586,7 @@ static bool pollDevice(WiFiClientSecure& client, uint8_t i, const String& apiKey
                 dStale ? " [STALE/离线]" : "",
                 (unsigned)ESP.getFreeHeap());
   for (auto& kv : d.fields) Serial.printf("   %s = %s\n", kv.k.c_str(), kv.v.c_str());
+  gNetDirty = true;            // 单台返回即刷新屏幕, 不必等整轮结束
   return true;
 }
 
@@ -2049,7 +2051,7 @@ static void handleSetup() {
 }
 
 // ============================ 系统信息 / 在线升级 (OTA) ============================
-static const char FW_VERSION[] = "2026.12.25.6";
+static const char FW_VERSION[] = "2026.12.25.9";
 #define OTA_REPO_OWNER "o364304975"
 #define OTA_REPO_NAME  "XY-GF"
 #define OTA_BRANCH     "main"
@@ -2596,6 +2598,8 @@ static void netTask(void* arg) {
       }
       if (anyDev && (gLastPollMs == 0 || millis() - gLastPollMs >= iv)) {
         gLastPollMs = millis();
+        // 按 WEB「API 刷新间隔」执行整轮刷新: 下一轮起点 = 本轮起点 + 间隔;
+        // 若一轮拉取本身耗时超过间隔 (受接口 1 次/秒限频影响), 则本轮结束后立即开始下一轮
         pollAll();
         gNetDirty = true;
       }
