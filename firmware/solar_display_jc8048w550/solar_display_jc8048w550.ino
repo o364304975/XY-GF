@@ -1455,8 +1455,10 @@ static void touchPoll() {
   }
   tpWrite(gTpAddr, 0x814E, 0);             // 清状态, 允许 GT911 写下一次坐标
 
+  // 只要屏幕被触摸 (按下/移动/抬起) 就重置无操作倒计时
+  if (n > 0 || gTpDown) gUiLastActMs = millis();
+
   if (n > 0) {
-    gUiLastActMs = now;                       // 有触摸就刷新无操作计时 (超时返回默认界面用)
     if (!gTpDown) {
       gTpDown = true; gTpSwiped = false;
       gTpX0 = gTpLX = x; gTpY0 = gTpLY = y;
@@ -2052,7 +2054,7 @@ static void handleSetup() {
 }
 
 // ============================ 系统信息 / 在线升级 (OTA) ============================
-static const char FW_VERSION[] = "2026.12.25.11";
+static const char FW_VERSION[] = "2026.12.25.12";
 #define OTA_REPO_OWNER "o364304975"
 #define OTA_REPO_NAME  "XY-GF"
 #define OTA_BRANCH     "main"
@@ -2705,6 +2707,7 @@ void loop() {
   // 若直接用 now - gUiLastActMs 会因刚刷新过 gUiLastActMs 而出现无符号下溢, 导致立刻跳回默认页。
   if (cfg.idleMin > 0 && gUiScreen == UI_SCR_DASH && gUiPage != cfg.defaultPage) {
     uint32_t idleNow = millis();
+    if (gTpDown) gUiLastActMs = idleNow;     // 手指仍按在屏幕上 = 正在操作, 不超时
     if ((uint32_t)(idleNow - gUiLastActMs) >= (uint32_t)cfg.idleMin * 60000UL) {
       Serial.printf("[UI] idle timeout %u min -> default page %u\n", (unsigned)cfg.idleMin, (unsigned)cfg.defaultPage);
       uiSetPage(cfg.defaultPage);

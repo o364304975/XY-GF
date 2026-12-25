@@ -1204,10 +1204,13 @@ static void uiClockTick() {
   flushCanvas();
 }
 
+// 任意交互 (触摸/翻页/翻月) 都重新开始无操作倒计时
+static inline void uiMarkActivity() { gUiLastActMs = millis(); }
+
 static void uiSetPage(uint8_t p) {
   if (gUiScreen != UI_SCR_DASH) return;
   if (p >= UI_PAGES) p = UI_PAGES - 1;
-  gUiLastActMs = millis();
+  uiMarkActivity();
   if (p == gUiPage) return;
   gUiPage = p;
   uiRender();
@@ -1221,6 +1224,7 @@ static void uiSwitchPage(bool next) {
 
 // 万年历翻月 / 返回当月 (触摸点击处理)
 static void uiCalShiftMonth(int dm) {
+  uiMarkActivity();
   int y = (gCalYear >= CAL_YEAR0 && gCalYear <= CAL_YEAR1) ? gCalYear : 0;
   int m = (gCalMonth >= 1 && gCalMonth <= 12) ? gCalMonth : 0;
   if (!y || !m) {
@@ -1241,6 +1245,7 @@ static void uiCalShiftMonth(int dm) {
 // 返回 true 表示点击落在日历导航区域并被处理
 static bool uiCalTap(int px, int py) {
   if (gUiScreen != UI_SCR_DASH || gUiPage != 3) return false;
+  uiMarkActivity();
   if (py < CAL_BTN_Y || py > CAL_BTN_Y + CAL_BTN_H) return false;
   if (px >= CAL_TODAY_X && px <= CAL_TODAY_X + CAL_TODAY_W) {
     gCalYear = 0; gCalMonth = 0;     // 0 = 跟随今天 (返回当月)
