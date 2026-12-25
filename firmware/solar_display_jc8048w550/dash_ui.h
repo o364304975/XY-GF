@@ -1,0 +1,1368 @@
+/*
+ * dash_ui.h — 5.0" 800x480 RGB 看板界面 (ESP32-S3 + ST7262 + GT911)
+ *
+ * 4 个页面 (左右滑动切换):
+ *   0 总览    : 逆变一体机 + 电表
+ *   1 电池组  : 最多 6 组电池 (2x2 / 3x2)
+ *   2 天气    : 和风天气实况 + 未来三天
+ *   3 万年历  : 月历 (含农历/节日标记) + 右侧节日倒计时
+ * 全部文字使用内嵌的微软雅黑粗体点阵字库 (ui_font.h / ui_text.h), 字号按可用空间自动放大。
+ */
+#ifndef DASH_UI_H
+#define DASH_UI_H
+
+#include "qr_setup.h"       // 配网网址二维码点阵 (http://192.168.4.1)
+#include "ui_text.h"        // 微软雅黑点阵字库绘制
+#include "calendar_data.h"  // 节日发生表 + 农历每日表 (2024~2060)
+
+// ============================ 屏幕尺寸 ============================
+static constexpr int UI_W = 800;
+static constexpr int UI_H = 480;
+
+// ============================ 颜色 (与网页 :root 变量一致) ============================
+static constexpr uint16_t RGB565(uint32_t c) {
+  return (uint16_t)((((c >> 19) & 0x1F) << 11) | (((c >> 10) & 0x3F) << 5) | ((c >> 3) & 0x1F));
+}
+static constexpr uint16_t U_BG    = RGB565(0x000000);
+static constexpr uint16_t U_CARD  = RGB565(0x141a2e);
+static constexpr uint16_t U_IN    = RGB565(0x0e1426);
+static constexpr uint16_t U_LINE  = RGB565(0x25304d);
+static constexpr uint16_t U_TEXT  = RGB565(0xe8edf7);
+static constexpr uint16_t U_MUT   = RGB565(0x8b96ad);
+static constexpr uint16_t U_ACC   = RGB565(0x22d3ee);
+static constexpr uint16_t U_OK    = RGB565(0x34d399);
+static constexpr uint16_t U_WARN  = RGB565(0xfbbf24);
+static constexpr uint16_t U_ERR   = RGB565(0xf87171);
+static constexpr uint16_t U_TITLE = RGB565(0x60a5fa);
+static constexpr uint16_t U_RED   = RGB565(0xef4444);
+static constexpr uint16_t U_YEL   = RGB565(0xfacc15);
+static constexpr uint16_t U_GRN   = RGB565(0x22c55e);
+static constexpr uint16_t U_OFFBD = RGB565(0x7f1d1d);
+static constexpr uint16_t U_DIM   = RGB565(0x4b5568);
+static constexpr uint16_t U_CLOUD = RGB565(0xcbd5e1);
+static constexpr uint16_t U_WHITE = RGB565(0xffffff);
+static constexpr uint16_t U_ORNG  = RGB565(0xfb923c);
+
+// ============================ 屏幕文案 (UTF-8) ============================
+static const char TXT_UI_TITLE[]    = "光伏智控 · 多设备看板";
+static const char TXT_UI_INV[]      = "逆变一体机";
+static const char TXT_UI_METER[]    = "电表";
+static const char TXT_UI_BAT[]      = "电池";
+static const char TXT_UI_ONLINE[]   = "在线";
+static const char TXT_UI_OFFLINE[]  = "离线";
+static const char TXT_UI_WAIT[]     = "等待拉取";
+static const char TXT_UI_NOTCFG[]   = "未配置";
+static const char TXT_UI_AGO[]      = "前";
+static const char TXT_UI_TAI[]      = "台";
+static const char TXT_UI_AGE_S[]    = "秒";
+static const char TXT_UI_AGE_M[]    = "分钟";
+static const char TXT_UI_AGE_H[]    = "小时";
+static const char TXT_UI_AGE_D[]    = "天";
+static const char TXT_UI_DEG[]      = "度";
+static const char TXT_UI_CEL[]      = "℃";
+static const char TXT_UI_NO_INV[]   = "未检测到逆变器设备";
+static const char TXT_UI_NO_METER[] = "未检测到电表设备";
+static const char TXT_UI_NO_BAT[]   = "未检测到电池设备";
+static const char TXT_UI_PAGE0[]    = "总览";
+static const char TXT_UI_PAGE1[]    = "电池组";
+static const char TXT_UI_PAGE2[]    = "天气";
+static const char TXT_UI_PAGE3[]    = "万年历";
+static const char TXT_UI_SWIPE[]    = "左右滑动切换";
+static const char TXT_UI_UPDATED[]  = "更新于";
+
+// 面板/格子标签
+static const char TXT_UI_C_GEN[]      = "发电功率";
+static const char TXT_UI_C_LOAD[]     = "负载功率";
+static const char TXT_UI_C_INVTEMP[]  = "逆变器温度";
+static const char TXT_UI_C_TODAYGEN[] = "今日发电量";
+static const char TXT_UI_C_LOADPCT[]  = "输出负载";
+static const char TXT_UI_C_PVTEMP[]   = "PV温度";
+static const char TXT_UI_C_V1[]       = "电压1";
+static const char TXT_UI_C_I1[]       = "电流1";
+static const char TXT_UI_C_V2[]       = "电压2";
+static const char TXT_UI_C_I2[]       = "电流2";
+static const char TXT_UI_C_BATCAP[]   = "电池容量";
+static const char TXT_UI_C_BATV[]     = "电池电压";
+static const char TXT_UI_C_CUR[]      = "电流";
+static const char TXT_UI_C_POW[]      = "功率";
+static const char TXT_UI_C_VOLTAGE[]  = "电压";
+static const char TXT_UI_C_CURRENT[]  = "电流";
+static const char TXT_UI_C_DAYUSE[]   = "日用电量";
+static const char TXT_UI_C_TOTUSE[]   = "总用电量";
+static const char TXT_UI_C_BATP[]     = "电池功率";
+static const char TXT_UI_C_SOC[]      = "剩余电量";
+
+// 天气页文案
+static const char TXT_WX_TITLE[]    = "天气";
+static const char TXT_WX_FORECAST[] = "未来三天";
+static const char TXT_WX_FEELS[]    = "体感";
+static const char TXT_WX_HUMI[]     = "湿度";
+static const char TXT_WX_WIND[]     = "风向";
+static const char TXT_WX_SCALE[]    = "风力";
+static const char TXT_WX_PRESS[]    = "气压";
+static const char TXT_WX_TODAY[]    = "今天";
+static const char TXT_WX_TOMORROW[] = "明天";
+static const char TXT_WX_DAYAFTER[] = "后天";
+static const char TXT_WX_UPD[]      = "更新";
+static const char TXT_WX_NOCFG[]    = "天气未配置";
+static const char TXT_WX_NOCFG1[]   = "请在网页端「天气配置」中填写";
+static const char TXT_WX_NOCFG2[]   = "和风天气 API Key 与城市名称";
+static const char TXT_WX_NODATA[]   = "暂无天气数据";
+static const char TXT_WX_ERR[]      = "天气获取失败";
+static const char TXT_WX_WAIT[]     = "等待更新";
+static const char TXT_WX_LEVEL[]    = "级";
+static const char TXT_WX_NODAYS[]   = "暂无预报数据";
+static const char TXT_WX_MINUTELY[] = "分钟降水";
+static const char TXT_WX_AIR[]      = "空气质量";
+static const char TXT_WX_ALERT[]    = "天气预警";
+static const char TXT_WX_INDICES[]  = "天气指数";
+static const char TXT_WX_ASTRO[]    = "天文";
+static const char TXT_WX_MACHINE[]  = "时光机";
+static const char TXT_WX_YESTERDAY[]= "昨日";
+static const char TXT_WX_NOWARN[]   = "当前无预警";
+static const char TXT_WX_NOMIN[]    = "暂无分钟降水数据";
+static const char TXT_WX_NOAIR[]    = "暂无空气质量数据";
+static const char TXT_WX_NOHIST[]   = "暂无昨日实况";
+static const char TXT_WX_SUNRISE[]  = "日出";
+static const char TXT_WX_SUNSET[]   = "日落";
+static const char TXT_WX_MOON[]     = "月相";
+static const char TXT_WX_MOONRISE[] = "月出";
+static const char TXT_WX_PRECIP[]   = "降水";
+
+// 万年历文案
+static const char TXT_CAL_TITLE[]   = "万年历";
+static const char TXT_CAL_FEST[]    = "节日倒计时";
+static const char TXT_CAL_YEAR[]    = "年";
+static const char TXT_CAL_MONTH[]   = "月";
+static const char TXT_CAL_DAY[]     = "日";
+static const char TXT_CAL_WEEK[]    = "日一二三四五六";
+static const char TXT_CAL_LUNAR[]   = "农历";
+static const char TXT_CAL_RUN[]     = "闰";
+static const char TXT_CAL_DAYSFX[]  = "天";
+static const char TXT_CAL_TODAY[]   = "今天";
+static const char TXT_CAL_LEFT[]    = "还有";
+static const char* const TXT_LUNAR_MONTH[12] = {"正","二","三","四","五","六","七","八","九","十","冬","腊"};
+static const char* const TXT_LUNAR_DAY[31] = {
+  "", "初一","初二","初三","初四","初五","初六","初七","初八","初九","初十",
+  "十一","十二","十三","十四","十五","十六","十七","十八","十九","二十",
+  "廿一","廿二","廿三","廿四","廿五","廿六","廿七","廿八","廿九","三十"
+};
+
+// 字段键名 (与 field_cn.h 映射结果 / 原始英文键一致, 供字段查找)
+static const char TXT_UI_K_PVPOWER[]  = "光伏功率";
+static const char TXT_UI_K_PV2POWER[] = "PV2 功率";
+static const char TXT_UI_K_OUTPOWER[] = "输出有功功率";
+static const char TXT_UI_K_INVTEMP[]  = "逆变器温度";
+static const char TXT_UI_K_INVMODEL[] = "逆变器型号";
+static const char TXT_UI_K_TODAYGEN[] = "今日发电量";
+static const char TXT_UI_K_LOADPCT[]  = "输出负载率";
+static const char TXT_UI_K_PVTEMP[]   = "光伏温度";
+static const char TXT_UI_K_PVV[]      = "光伏电压";
+static const char TXT_UI_K_PVI[]      = "光伏电流";
+static const char TXT_UI_K_PV2V[]     = "PV2 电压";
+static const char TXT_UI_K_PV2I[]     = "PV2 电流";
+static const char TXT_UI_K_BATCAP[]   = "电池容量";
+static const char TXT_UI_K_BATV[]     = "电池电压";
+static const char TXT_UI_K_BATP[]     = "电池功率";
+static const char TXT_UI_K_BATDIS[]   = "电池放电电流";
+static const char TXT_UI_K_BATCHG[]   = "电池充电电流";
+static const char TXT_UI_K_ACTIVE[]   = "有功功率";
+static const char TXT_UI_K_VOLTAGE[]  = "电压";
+static const char TXT_UI_K_CURRENT[]  = "电流";
+static const char TXT_UI_K_TODAYUSE[] = "今日用电量";
+static const char TXT_UI_K_ENERGY[]   = "电量";
+static const char TXT_UI_K_SOC[]      = "电池电量";
+static const char TXT_UI_K_CELL1[]    = "单体电压 1";
+
+// ============================ 界面状态 ============================
+enum UiScreen : uint8_t { UI_SCR_NONE = 0, UI_SCR_SETUP, UI_SCR_CONNECT, UI_SCR_IP, UI_SCR_DASH };
+static UiScreen gUiScreen = UI_SCR_NONE;
+static uint8_t  gUiPage   = 0;
+static uint32_t gUiLastActMs = 0; // 最近一次触摸/切页时间 (其它界面超时返回默认界面用)
+static int      gCalYear  = 0;   // 万年历当前显示年月; 0 = 跟随今天 (可用「今天」按钮恢复)
+static int      gCalMonth = 0;
+static constexpr uint8_t UI_PAGES = 4;
+
+static bool uiBegin() {
+  canvas.setPsram(true);
+  canvas.setColorDepth(lgfx::color_depth_t::rgb565_2Byte);
+  if (!canvas.createSprite(UI_W, UI_H)) {
+    Serial.println("[UI] canvas alloc failed");
+    return false;
+  }
+  gUiReady  = true;
+  gUiScreen = UI_SCR_NONE;
+  gUiPage   = 0;
+  gUiBuf    = nullptr;
+  return true;
+}
+
+// ============================ 数字与字段工具 ============================
+static String uiFmtNum(double n, int dec) {
+  double p = pow(10.0, dec);
+  double r = round(n * p) / p;
+  char buf[40];
+  snprintf(buf, sizeof(buf), "%.*f", dec, r);
+  String s(buf);
+  if (s.indexOf('.') >= 0) {
+    while (s.endsWith("0")) s.remove(s.length() - 1);
+    if (s.endsWith(".")) s.remove(s.length() - 1);
+  }
+  if (s == "-0") s = "0";
+  return s;
+}
+
+static bool uiHasKey(const DeviceData& d, const char* key) {
+  for (auto& kv : d.fields) if (kv.k == key) return true;
+  return false;
+}
+
+static bool uiNum(const DeviceData& d, std::initializer_list<const char*> keys, double& out) {
+  for (const char* key : keys) {
+    for (auto& kv : d.fields) {
+      if (kv.k == key) {
+        if (kv.v.length() == 0) continue;
+        char* endp = nullptr;
+        double v = strtod(kv.v.c_str(), &endp);
+        if (endp != kv.v.c_str()) { out = v; return true; }
+        return false;
+      }
+    }
+  }
+  return false;
+}
+
+static String uiVal(bool live, bool has, double v, int dec, const char* unit) {
+  if (!live || !has) return "-";
+  return uiFmtNum(v, dec) + unit;
+}
+
+static String uiAge(int32_t sec) {
+  if (sec < 0) return "";
+  if (sec < 60) return String(sec) + TXT_UI_AGE_S;
+  if (sec < 3600) return String(sec / 60) + TXT_UI_AGE_M;
+  if (sec < 86400) return String(sec / 3600) + TXT_UI_AGE_H;
+  return String(sec / 86400) + TXT_UI_AGE_D;
+}
+
+static String uiEllipsizeW(UiFontId fid, const String& s, int maxW) {
+  if (uiTextW(fid, s) <= maxW) return s;
+  String t = s;
+  while (t.length() > 1 && uiTextW(fid, t + "..") > maxW) t.remove(t.length() - 1);
+  return t + "..";
+}
+
+// ============================ 设备类型 / 状态 ============================
+enum UiKind : uint8_t { UK_NONE = 0, UK_INV, UK_METER, UK_BAT };
+
+static UiKind uiDevKind(const DeviceData& d) {
+  if (uiHasKey(d, TXT_UI_K_PVPOWER) || uiHasKey(d, TXT_UI_K_INVTEMP) ||
+      uiHasKey(d, TXT_UI_K_INVMODEL) || uiHasKey(d, "pvPower")) return UK_INV;
+  if (uiHasKey(d, TXT_UI_K_ACTIVE) || uiHasKey(d, TXT_UI_K_TODAYUSE) ||
+      uiHasKey(d, "activePower")) return UK_METER;
+  if (uiHasKey(d, TXT_UI_K_SOC) || uiHasKey(d, TXT_UI_K_CELL1) ||
+      uiHasKey(d, "soc")) return UK_BAT;
+  return UK_NONE;
+}
+
+static void uiClassify(int& invIdx, int& meterIdx, int* batIdx, int& batN) {
+  invIdx = meterIdx = -1;
+  batN = 0;
+  for (uint8_t i = 0; i < cfg.devCount && i < MAX_DEVICES; ++i) {
+    UiKind k = uiDevKind(devView[i]);
+    if (k == UK_NONE) k = (i == 0) ? UK_INV : ((i == 1) ? UK_METER : UK_BAT);
+    if (k == UK_INV && invIdx < 0) invIdx = i;
+    else if (k == UK_METER && meterIdx < 0) meterIdx = i;
+    else if (k == UK_BAT) { if (batN < MAX_DEVICES) batIdx[batN++] = i; }
+  }
+}
+
+static void uiDevStat(const DeviceData& d, String& t, uint16_t& col) {
+  if (d.ok && d.stale) {
+    t = String(TXT_UI_OFFLINE) + (d.dataAge >= 0 ? String(" ") + uiAge(d.dataAge) + TXT_UI_AGO : String(""));
+    col = U_ERR;
+  } else if (d.ok) {
+    t = TXT_UI_ONLINE; col = U_OK;
+  } else if (d.fields.empty()) {
+    t = d.error.length() ? TXT_UI_OFFLINE : TXT_UI_WAIT;
+    col = U_ERR;
+  } else {
+    t = TXT_UI_OFFLINE; col = U_ERR;
+  }
+}
+
+// ============================ 绘图小工具 ============================
+static const UiFontId FIT_38_20[] = { UF38, UF30, UF24, UF20 };
+static const UiFontId FIT_30_20[] = { UF30, UF24, UF20 };
+static const UiFontId FIT_24_16[] = { UF24, UF20, UF16 };
+static const UiFontId FIT_76_38[] = { UF76, UF52, UF38 };
+static const UiFontId FIT_52_24[] = { UF52, UF38, UF30, UF24 };
+
+static void uiPanelFrame(int x, int y, int w, int h, bool live) {
+  canvas.fillRoundRect(x, y, w, h, 12, U_CARD);
+  uint16_t bd = live ? U_LINE : U_OFFBD;
+  canvas.drawRoundRect(x, y, w, h, 12, bd);
+  canvas.drawRoundRect(x + 1, y + 1, w - 2, h - 2, 11, bd);
+}
+
+static void uiPanelHeader(int x, int y, int w, const String& title, const String& stat, uint16_t statCol) {
+  String t = uiEllipsizeW(UF24, title, w - 130);
+  uiText(UF24, U_TITLE, t, x + 16, y + 25, UA_LEFT, UV_MID);
+  uint16_t sc = statCol;
+  uiText(UF20, sc, stat, x + w - 16, y + 25, UA_RIGHT, UV_MID);
+}
+
+static void uiHintBox(int x, int y, int w, int h, const char* msg) {
+  uiText(UF24, U_MUT, msg, x + w / 2, y + h / 2, UA_CENTER, UV_MID);
+}
+
+// 小信息格: 标签(左) 数值(右) — 用于窄条格 (side/battery left column)
+static void uiCellRow(int x, int y, int w, int h, UiFontId labFid, const char* label, const String& value,
+                      bool live, const UiFontId* fit, int fitN, uint16_t labCol = U_MUT) {
+  canvas.fillRoundRect(x, y, w, h, 7, U_IN);
+  canvas.drawRoundRect(x, y, w, h, 7, U_LINE);
+  uiText(labFid, labCol, label, x + 10, y + h / 2, UA_LEFT, UV_MID);
+  int lw = uiTextW(labFid, label);
+  int vmax = w - 10 - (lw + 10) - 8;
+  UiFontId vf = uiFitFont(value, vmax, h - 8, fit, fitN);
+  String vs = value;
+  if (uiTextW(vf, vs) > vmax) vs = uiEllipsizeW(vf, vs, vmax);
+  uiText(vf, live ? U_TEXT : U_MUT, vs, x + w - 10, y + h / 2, UA_RIGHT, UV_MID);
+}
+
+// 小信息格: 标签在上, 数值在下 (宽格)
+// fitRef 非空时: 按 fitRef 字符串 (如 "0000.0W") 选择字号, 保证该格始终为该宽度预留空间
+static void uiCellCol(int x, int y, int w, int h, const char* label, const String& value, bool live,
+                      const UiFontId* fit, int fitN, UiAlign ha = UA_LEFT, const char* fitRef = nullptr,
+                      bool vMid = false) {
+  canvas.fillRoundRect(x, y, w, h, 7, U_IN);
+  canvas.drawRoundRect(x, y, w, h, 7, U_LINE);
+  int lx = (ha == UA_CENTER) ? x + w / 2 : x + 9;
+  uiText(UF16, U_MUT, uiEllipsizeW(UF16, label, w - 14), lx, y + 15, ha, UV_MID);
+  int maxW = w - 16;
+  UiFontId vf = fitRef ? uiFitFont(String(fitRef), maxW, h - 22, fit, fitN)
+                       : uiFitFont(value, maxW, h - 22, fit, fitN);
+  String vs = value;
+  if (uiTextW(vf, vs) > maxW) vs = uiEllipsizeW(vf, vs, maxW);
+  int vx = (ha == UA_CENTER) ? x + w / 2 : x + 9;
+  if (vMid) uiText(vf, live ? U_TEXT : U_MUT, vs, vx, y + 26 + (h - 26) / 2, ha, UV_MID);   // 数值区垂直居中
+  else      uiText(vf, live ? U_TEXT : U_MUT, vs, vx, y + h - 5, ha, UV_BOT);
+}
+
+// 大号电量格: 剩余电量/电池容量 大字 + 三档配色 (<=30 红, <=60 黄, 其余绿)
+// 整数部分用最大字号 (UF76 优先), 小数与 % 用较小字号跟随在后 (如 85.5% -> 大字 "85" + 小字 ".5%"),
+// 这样在有限的格子里能把电量数字放到最大。
+static void uiCellBigPct(int x, int y, int w, int h, const char* label, bool live, bool hasPct, double pct,
+                         const UiFontId* fit, int fitN, UiFontId labFid = UF20) {
+  (void)fit; (void)fitN;
+  canvas.fillRoundRect(x, y, w, h, 9, U_IN);
+  canvas.drawRoundRect(x, y, w, h, 9, U_LINE);
+  String full; uint16_t col;
+  if (!live)           { full = "--"; col = U_MUT; }
+  else if (!hasPct)    { full = "-";  col = U_TEXT; }
+  else {
+    full = uiFmtNum(pct, 2) + "%";
+    col = (pct <= 30) ? U_RED : ((pct <= 60) ? U_YEL : U_GRN);
+  }
+  int labH = (int)UI_FONTS[labFid].px + 8;
+  uiText(labFid, U_MUT, label, x + w / 2, y + 6 + labH / 2, UA_CENTER, UV_MID);
+  int availW = w - 18, availH = h - labH - 14;
+  int cy = y + labH + 4 + availH / 2;
+
+  // 拆分: 整数部分 / 小数+百分号
+  String mainPart = full, suf = "";
+  int pctPos = full.lastIndexOf('%');
+  if (pctPos >= 0) {
+    mainPart = full.substring(0, pctPos);
+    suf = full.substring(pctPos);
+    int dot = mainPart.indexOf('.');
+    if (dot >= 0) {
+      suf = mainPart.substring(dot) + suf;
+      mainPart = mainPart.substring(0, dot);
+    }
+  }
+
+  // 依次尝试 UF76 / UF52 / UF38 作为主数字字号, 后缀用 UF38/30/24 里能放下的最大字号
+  static const UiFontId BIG_F[3] = { UF76, UF52, UF38 };
+  static const UiFontId SUF_F[3] = { UF38, UF30, UF24 };
+  UiFontId bf = UF38, sf = UF38;
+  bool placed = false;
+  if (suf.length()) {
+    for (int i = 0; i < 3 && !placed; ++i) {
+      if ((int)UI_FONTS[BIG_F[i]].px > availH) continue;
+      int mw = uiTextW(BIG_F[i], mainPart);
+      for (int j = 0; j < 3; ++j) {
+        int sw = uiTextW(SUF_F[j], suf);
+        if (mw + sw <= availW) {
+          bf = BIG_F[i]; sf = SUF_F[j];
+          int bigPx = (int)UI_FONTS[bf].px;
+          int startX = x + w / 2 - (mw + sw) / 2;
+          uiText(bf, col, mainPart, startX, cy, UA_LEFT, UV_MID);
+          int bottomY = cy + bigPx / 2 - 2;
+          uiText(sf, col, suf, startX + mw, bottomY, UA_LEFT, UV_BOT);
+          placed = true;
+          break;
+        }
+      }
+    }
+  } else {
+    for (int i = 0; i < 3 && !placed; ++i) {
+      if ((int)UI_FONTS[BIG_F[i]].px > availH) continue;
+      if (uiTextW(BIG_F[i], mainPart) <= availW) {
+        bf = BIG_F[i];
+        uiText(bf, col, mainPart, x + w / 2, cy, UA_CENTER, UV_MID);
+        placed = true;
+      }
+    }
+  }
+  if (placed) return;
+  // 空间太小 (如 6 组电池的紧凑模式): 整串用 FIT_52_24 自适应
+  static const UiFontId FIT_FALLBACK[4] = { UF52, UF38, UF30, UF24 };
+  UiFontId f = uiFitFont(full, availW, availH, FIT_FALLBACK, 4);
+  String vs = full;
+  if (uiTextW(f, vs) > availW) vs = uiEllipsizeW(f, vs, availW);
+  uiText(f, col, vs, x + w / 2, cy, UA_CENTER, UV_MID);
+}
+
+// 顶部状态栏: 左侧显示 日期 / 星期 / 时间 (按空间自适应字号), 右侧状态胶囊 (在线台数/更新时间 等)
+static void uiTopBar(const char* overrideStat, uint16_t overrideCol) {
+  canvas.fillRect(0, 0, UI_W, 52, U_BG);
+  canvas.fillRect(0, 0, 6, 52, U_ACC);
+
+  // ---- 右侧状态胶囊 (先算宽度, 用于左区可用空间) ----
+  String s; uint16_t col;
+  if (overrideStat) {
+    s = overrideStat; col = overrideCol;
+  } else if (gMode == MODE_SETUP) {
+    s = TXT_SETUP_TITLE; col = U_WARN;
+  } else if (WiFi.status() != WL_CONNECTED) {
+    s = TXT_CONNECTING; col = U_WARN;
+  } else {
+    int liveN = 0;
+    for (uint8_t i = 0; i < cfg.devCount; ++i)
+      if (devView[i].ok && !devView[i].stale) liveN++;
+    if (liveN > 0) {
+      s = String(TXT_UI_ONLINE) + " " + String(liveN) + "/" + String(cfg.devCount) + " " + TXT_UI_TAI;
+      time_t tnow = time(nullptr);
+      if (gLastOkMs && tnow > 1700000000) {
+        struct tm tmv = {};
+        localtime_r(&tnow, &tmv);
+        char hh[16];
+        snprintf(hh, sizeof(hh), "%02d:%02d:%02d", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+        s += String(" · ") + TXT_UI_UPDATED + " " + hh;
+      }
+      col = U_OK;
+    } else {
+      s = TXT_UI_OFFLINE; col = U_ERR;
+    }
+  }
+  int tw = uiTextW(UF20, s);
+  int pw = tw + 30, ph = 34;
+  int px = UI_W - 12 - pw, py = (52 - ph) / 2;
+  canvas.fillRoundRect(px, py, pw, ph, 17, U_CARD);
+  canvas.drawRoundRect(px, py, pw, ph, 17, col);
+  uiText(UF20, col, s, px + pw / 2, py + ph / 2, UA_CENTER, UV_MID);
+
+  // ---- 左侧: 日期 星期 时间 (取消原标题) ----
+  String parts[3]; uint16_t cols[3]; int n = 0;
+  time_t tnow = time(nullptr);
+  if (tnow > 1700000000) {
+    struct tm tv = {};
+    localtime_r(&tnow, &tv);
+    char b[24];
+    snprintf(b, sizeof(b), "%04d年%d月%d日", tv.tm_year + 1900, tv.tm_mon + 1, tv.tm_mday);
+    parts[n] = b; cols[n++] = U_TEXT;
+    static const char* WK[7] = { "星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六" };
+    parts[n] = WK[tv.tm_wday % 7]; cols[n++] = U_ACC;
+    snprintf(b, sizeof(b), "%02d:%02d:%02d", tv.tm_hour, tv.tm_min, tv.tm_sec);
+    parts[n] = b; cols[n++] = U_TEXT;
+  } else {
+    parts[n] = "等待网络对时"; cols[n++] = U_MUT;
+  }
+  // 按可用宽度分割空间: 尽量用大字号, 放不下依次缩小
+  int availW = px - 20 - 18;
+  static const UiFontId TF[3] = { UF30, UF24, UF20 };
+  UiFontId tf = UF20;
+  for (int k = 0; k < 3; ++k) {
+    int gap = (TF[k] == UF30) ? 14 : ((TF[k] == UF24) ? 10 : 8);
+    int total = 0;
+    for (int i = 0; i < n; ++i) total += uiTextW(TF[k], parts[i]) + (i ? gap : 0);
+    if (total <= availW) { tf = TF[k]; break; }
+  }
+  int gap = (tf == UF30) ? 14 : ((tf == UF24) ? 10 : 8);
+  int total = 0;
+  for (int i = 0; i < n; ++i) total += uiTextW(tf, parts[i]) + (i ? gap : 0);
+  int x = 18;
+  if (total > availW) {            // 极窄时靠左裁掉多余部分
+    x = 14;
+  }
+  for (int i = 0; i < n; ++i) {
+    int wpart = uiTextW(tf, parts[i]);
+    if (x + wpart > px - 8) break;
+    uiText(tf, cols[i], parts[i], x, 26, UA_LEFT, UV_MID);
+    x += wpart + gap;
+  }
+  canvas.fillRect(0, 52, UI_W, 1, U_LINE);
+}
+
+// ============================ 第 0 页: 总览 (逆变一体机 + 电表) ============================
+static void uiDrawInvPanel(int x, int y, int w, int h, int idx) {
+  if (idx < 0) {
+    uiPanelFrame(x, y, w, h, true);
+    uiPanelHeader(x, y, w, TXT_UI_INV, TXT_UI_NOTCFG, U_WARN);
+    uiHintBox(x, y + 46, w, h - 58, TXT_UI_NO_INV);
+    return;
+  }
+  const DeviceData& d = devView[idx];
+  bool live = d.ok && !d.stale;
+  uiPanelFrame(x, y, w, h, live);
+  String st; uint16_t stc;
+  uiDevStat(d, st, stc);
+  uiPanelHeader(x, y, w, TXT_UI_INV, st, stc);
+
+  int bodyX = x + 14, bodyY = y + 48, bodyW = w - 28, bodyH = h - 48 - 12;
+  int sideW = 190, gap = 8;
+  int gridW = bodyW - sideW - gap;
+  const int cols = 2, rows = 5, gGap = 6;
+  int cw = (gridW - (cols - 1) * gGap) / cols;
+  int ch = (bodyH - (rows - 1) * gGap) / rows;
+
+  double pv1 = 0, pv2 = 0, outP = 0, invT = 0, genKwh = 0, loadPct = 0, pvT = 0;
+  double pvV = 0, pvI = 0, pv2V = 0, pv2I = 0;
+  bool h1   = uiNum(d, {TXT_UI_K_PVPOWER, "pvPower"}, pv1);
+  bool h2   = uiNum(d, {TXT_UI_K_PV2POWER, "pv2Power"}, pv2);
+  bool hgen = h1 || h2;
+  double gen = (h1 ? pv1 : 0) + (h2 ? pv2 : 0);
+  bool hout = uiNum(d, {TXT_UI_K_OUTPOWER, "outputActivePower"}, outP);
+  bool hT   = uiNum(d, {TXT_UI_K_INVTEMP, "inverterTemp"}, invT);
+  bool hE   = uiNum(d, {TXT_UI_K_TODAYGEN, "todayGenKWh"}, genKwh);
+  bool hL   = uiNum(d, {TXT_UI_K_LOADPCT, "outputLoadPercent"}, loadPct);
+  bool hpT  = uiNum(d, {TXT_UI_K_PVTEMP, "pvTemp"}, pvT);
+  bool hpV  = uiNum(d, {TXT_UI_K_PVV, "pvVoltage"}, pvV);
+  bool hpI  = uiNum(d, {TXT_UI_K_PVI, "pvCurrent"}, pvI);
+  bool hp2V = uiNum(d, {TXT_UI_K_PV2V, "pv2Voltage"}, pv2V);
+  bool hp2I = uiNum(d, {TXT_UI_K_PV2I, "pv2Current"}, pv2I);
+
+  struct Item { const char* label; String val; };
+  Item items[10] = {
+    {TXT_UI_C_GEN,      uiVal(live, hgen, gen, 1, "W")},
+    {TXT_UI_C_LOAD,     uiVal(live, hout, outP, 1, "W")},
+    {TXT_UI_C_TODAYGEN, uiVal(live, hE, genKwh, 2, TXT_UI_DEG)},
+    {TXT_UI_C_INVTEMP,  uiVal(live, hT, invT, 0, TXT_UI_CEL)},
+    {TXT_UI_C_LOADPCT,  uiVal(live, hL, loadPct, 2, "%")},
+    {TXT_UI_C_PVTEMP,   uiVal(live, hpT, pvT, 0, TXT_UI_CEL)},
+    {TXT_UI_C_V1,       uiVal(live, hpV, pvV, 1, "V")},
+    {TXT_UI_C_I1,       uiVal(live, hpI, pvI, 2, "A")},
+    {TXT_UI_C_V2,       uiVal(live, hp2V, pv2V, 1, "V")},
+    {TXT_UI_C_I2,       uiVal(live, hp2I, pv2I, 2, "A")},
+  };
+  for (int i = 0; i < 10; ++i) {
+    int r = i / cols, c = i % cols;
+    uiCellCol(bodyX + c * (cw + gGap), bodyY + r * (ch + gGap), cw, ch,
+              items[i].label, items[i].val, live, FIT_38_20, 4);
+  }
+
+  // 右侧栏: 电池容量 (超大号数字) + 电池电压 / 电流 / 功率
+  int sx = bodyX + gridW + gap;
+  double cap = 0, bv = 0, bPower = 0, dis = 0, chg = 0;
+  bool hcap = uiNum(d, {TXT_UI_K_BATCAP, "batteryCapacity"}, cap);
+  bool hbv  = uiNum(d, {TXT_UI_K_BATV, "batteryVoltage"}, bv);
+  bool hbp  = uiNum(d, {TXT_UI_K_BATP, "batteryPower"}, bPower);
+  bool hdis = uiNum(d, {TXT_UI_K_BATDIS, "batteryDischargeCurrent"}, dis);
+  bool hchg = uiNum(d, {TXT_UI_K_BATCHG, "batteryChargeCurrent"}, chg);
+  double cur = 0; bool hcur = false;
+  if (hdis && dis > 0)      { cur = dis; hcur = true; }
+  else if (hchg && chg > 0) { cur = chg; hcur = true; }
+  else if (hdis)            { cur = dis; hcur = true; }
+  else if (hchg)            { cur = chg; hcur = true; }
+
+  int bigH = 150;
+  uiCellBigPct(sx, bodyY, sideW, bigH, TXT_UI_C_BATCAP, live, hcap, cap, FIT_76_38, 3, UF20);
+  int sh = (bodyH - bigH - 3 * 7) / 3;
+  int sy = bodyY + bigH + 7;
+  uiCellRow(sx, sy,            sideW, sh, UF16, TXT_UI_C_BATV, uiVal(live, hbv, bv, 1, "V"), live, FIT_30_20, 3);
+  uiCellRow(sx, sy + sh + 7,   sideW, sh, UF16, TXT_UI_C_CUR,  uiVal(live, hcur, cur, 2, "A"), live, FIT_30_20, 3);
+  uiCellRow(sx, sy + 2 * (sh + 7), sideW, sh, UF16, TXT_UI_C_POW, uiVal(live, hbp, bPower, 1, "W"), live, FIT_30_20, 3);
+}
+
+static void uiDrawMeterPanel(int x, int y, int w, int h, int idx) {
+  if (idx < 0) {
+    uiPanelFrame(x, y, w, h, true);
+    uiPanelHeader(x, y, w, TXT_UI_METER, TXT_UI_NOTCFG, U_WARN);
+    uiHintBox(x, y + 46, w, h - 58, TXT_UI_NO_METER);
+    return;
+  }
+  const DeviceData& d = devView[idx];
+  bool live = d.ok && !d.stale;
+  uiPanelFrame(x, y, w, h, live);
+  String st; uint16_t stc;
+  uiDevStat(d, st, stc);
+  uiPanelHeader(x, y, w, TXT_UI_METER, st, stc);
+
+  int bodyX = x + 14, bodyY = y + 48, bodyW = w - 28, bodyH = h - 48 - 12;
+  int gGap = 8;
+  int ch = (bodyH - 3 * gGap) / 4;
+  double vol = 0, cur = 0, dayE = 0, totE = 0;
+  bool hv = uiNum(d, {TXT_UI_K_VOLTAGE, "voltage"}, vol);
+  bool hc = uiNum(d, {TXT_UI_K_CURRENT, "current"}, cur);
+  bool hd = uiNum(d, {TXT_UI_K_TODAYUSE, "todayConsumption"}, dayE);
+  bool ht = uiNum(d, {TXT_UI_K_ENERGY, "energy"}, totE);
+
+  uiCellCol(bodyX, bodyY,                 bodyW, ch, TXT_UI_C_VOLTAGE, uiVal(live, hv, vol, 1, "V"), live, FIT_38_20, 4);
+  uiCellCol(bodyX, bodyY + (ch + gGap),   bodyW, ch, TXT_UI_C_CURRENT, uiVal(live, hc, cur, 2, "A"), live, FIT_38_20, 4);
+  uiCellCol(bodyX, bodyY + 2 * (ch + gGap), bodyW, ch, TXT_UI_C_DAYUSE, uiVal(live, hd, dayE, 2, TXT_UI_DEG), live, FIT_38_20, 4);
+  uiCellCol(bodyX, bodyY + 3 * (ch + gGap), bodyW, ch, TXT_UI_C_TOTUSE, uiVal(live, ht, totE, 2, TXT_UI_DEG), live, FIT_38_20, 4);
+}
+
+static void uiDrawOverviewPage() {
+  int invIdx = -1, meterIdx = -1, batIdx[MAX_DEVICES], batN = 0;
+  uiClassify(invIdx, meterIdx, batIdx, batN);
+  uiDrawInvPanel(10, 60, 560, 372, invIdx);
+  uiDrawMeterPanel(578, 60, 212, 372, meterIdx);
+}
+
+// ============================ 第 1 页: 电池组 ============================
+static void uiDrawBatPanel(int x, int y, int w, int h, int idx, int batNo, bool compact) {
+  const DeviceData& d = devView[idx];
+  bool live = d.ok && !d.stale;
+  uiPanelFrame(x, y, w, h, live);
+  String st; uint16_t stc;
+  uiDevStat(d, st, stc);
+  String title = cfg.devName[idx].length() ? cfg.devName[idx] : (String(TXT_UI_BAT) + String(batNo));
+  uiPanelHeader(x, y, w, title, st, stc);
+
+  int bodyX = x + 14, bodyY = y + 48, bodyW = w - 28, bodyH = h - 48 - 10;
+  double bv = 0, bp = 0, soc = 0;
+  bool hbv = uiNum(d, {TXT_UI_K_BATV, "batteryVoltage"}, bv);
+  bool hbp = uiNum(d, {TXT_UI_K_BATP, "batteryPower"}, bp);
+  bool hs  = uiNum(d, {TXT_UI_K_SOC, "soc"}, soc);
+
+  if (compact) {
+    uiCellBigPct(bodyX, bodyY, bodyW, bodyH, TXT_UI_C_SOC, live, hs, soc, FIT_76_38, 3, UF16);
+    return;
+  }
+  // 左侧: 电池电压 / 电池功率 — 按 7 位字符 "0000.0W" 预留宽度 (最大数字位数 + 小数 + 单位)
+  int leftW = 152, gap = 8;
+  int bigW = bodyW - leftW - gap;
+  int lh = (bodyH - 6) / 2;
+  uiCellCol(bodyX, bodyY, leftW, lh, TXT_UI_C_BATV, uiVal(live, hbv, bv, 1, "V"), live, FIT_30_20, 3, UA_LEFT, "0000.0W");
+  uiCellCol(bodyX, bodyY + lh + 6, leftW, bodyH - lh - 6, TXT_UI_C_BATP, uiVal(live, hbp, bp, 1, "W"), live, FIT_30_20, 3, UA_LEFT, "0000.0W");
+  uiCellBigPct(bodyX + leftW + gap, bodyY, bigW, bodyH, TXT_UI_C_SOC, live, hs, soc, FIT_76_38, 3, UF20);
+}
+
+static void uiDrawBatteryPage() {
+  int invIdx = -1, meterIdx = -1, batIdx[MAX_DEVICES], batN = 0;
+  uiClassify(invIdx, meterIdx, batIdx, batN);
+  if (batN == 0) {
+    uiPanelFrame(10, 60, UI_W - 20, 372, true);
+    uiPanelHeader(10, 60, UI_W - 20, TXT_UI_PAGE1, TXT_UI_NOTCFG, U_WARN);
+    uiHintBox(10, 106, UI_W - 20, 314, TXT_UI_NO_BAT);
+    return;
+  }
+  bool compact = (batN > 4);
+  int gapX = 10;
+  int gapY = compact ? 8 : 10;
+  int rows = compact ? 3 : 2;
+  int pw = (UI_W - 20 - gapX) / 2;
+  int ph = (372 - gapY * (rows - 1)) / rows;
+  for (int b = 0; b < batN && b < 6; ++b) {
+    int c = b % 2, r = b / 2;
+    int x = 10 + c * (pw + gapX);
+    int y = 60 + r * (ph + gapY);
+    uiDrawBatPanel(x, y, pw, ph, batIdx[b], b, compact);
+  }
+}
+
+// ============================ 第 2 页: 天气 ============================
+// 简易天气图标 (cx,cy 中心, sz 直径)
+static void uiDrawWeatherIcon(int cx, int cy, int sz, int ic) {
+  int r = sz / 2;
+  bool night = (ic >= 150 && ic < 200) || (ic >= 350 && ic < 400);
+  bool sun   = (ic == 100 || ic == 150);
+  bool partly = (ic == 101 || ic == 102 || ic == 103 || ic == 151 || ic == 152 || ic == 153);
+  bool rain  = (ic >= 300 && ic < 400);
+  bool snow  = (ic >= 400 && ic < 500);
+  bool fog   = (ic >= 500 && ic < 600);
+  bool thunder = (ic == 302 || ic == 303 || ic == 304);
+
+  if (sun || partly) {
+    int sx = partly ? cx - r / 3 : cx, sy = partly ? cy - r / 3 : cy;
+    int sr = partly ? r * 3 / 5 : r * 3 / 5;
+    // 光芒
+    for (int i = 0; i < 8; ++i) {
+      float a = i * 0.785398f;
+      int x1 = sx + (int)(cosf(a) * (sr + 4)), y1 = sy + (int)(sinf(a) * (sr + 4));
+      int x2 = sx + (int)(cosf(a) * (sr + 12)), y2 = sy + (int)(sinf(a) * (sr + 12));
+      canvas.drawLine(x1, y1, x2, y2, U_WARN);
+      canvas.drawLine(x1 + 1, y1, x2 + 1, y2, U_WARN);
+    }
+    canvas.fillCircle(sx, sy, sr, night ? U_CLOUD : U_WARN);
+  }
+  if (sun) return;
+
+  // 云
+  int by = cy + (partly ? r / 5 : 0);
+  uint16_t cc = (rain || snow || fog) ? U_CLOUD : U_CLOUD;
+  canvas.fillCircle(cx - r * 42 / 100, by, r * 34 / 100, cc);
+  canvas.fillCircle(cx + r * 6 / 100,  by - r * 22 / 100, r * 44 / 100, cc);
+  canvas.fillCircle(cx + r * 46 / 100, by + r * 4 / 100, r * 30 / 100, cc);
+  canvas.fillRoundRect(cx - r * 62 / 100, by - r * 6 / 100, r * 132 / 100, r * 48 / 100, r * 20 / 100, cc);
+
+  if (rain) {
+    uint16_t rc = thunder ? U_WARN : U_ACC;
+    for (int i = 0; i < 3; ++i) {
+      int dx = cx - r / 2 + i * r / 2;
+      canvas.drawLine(dx, cy + r * 48 / 100, dx - r / 10, cy + r * 78 / 100, rc);
+      canvas.drawLine(dx + 1, cy + r * 48 / 100, dx - r / 10 + 1, cy + r * 78 / 100, rc);
+      canvas.drawLine(dx + 2, cy + r * 48 / 100, dx - r / 10 + 2, cy + r * 78 / 100, rc);
+    }
+    if (thunder) {
+      canvas.fillTriangle(cx - 4, cy + r * 10 / 100, cx + 8, cy + r * 10 / 100, cx - 2, cy + r * 46 / 100, U_WARN);
+      canvas.fillTriangle(cx - 2, cy + r * 46 / 100, cx + 6, cy + r * 30 / 100, cx - 8, cy + r * 60 / 100, U_WARN);
+    }
+  }
+  if (snow) {
+    for (int i = 0; i < 3; ++i) {
+      int dx = cx - r / 2 + i * r / 2;
+      canvas.fillCircle(dx, cy + r * 58 / 100, 4, U_WHITE);
+    }
+  }
+  if (fog) {
+    for (int i = 0; i < 3; ++i)
+      canvas.fillRoundRect(cx - r * 60 / 100, cy + r * 30 / 100 + i * 10, r * (110 - i * 22) / 100, 4, 2, U_MUT);
+  }
+}
+
+// 天气页小格子: 标签(左上, UF16) + 数值(下方自适应字号, 居中)
+static void uiMiniCell(int x, int y, int w, int h, const char* label, const String& value, uint16_t valCol, bool live) {
+  canvas.fillRoundRect(x, y, w, h, 7, U_IN);
+  canvas.drawRoundRect(x, y, w, h, 7, U_LINE);
+  uiText(UF16, U_MUT, label, x + 10, y + 6, UA_LEFT, UV_TOP);
+  const UiFontId FIT_MINI[2] = { UF20, UF16 };
+  UiFontId vf = uiFitFont(value, w - 16, h - 22, FIT_MINI, 2);
+  String vs = value;
+  if (uiTextW(vf, vs) > w - 16) vs = uiEllipsizeW(vf, vs, w - 16);
+  uiText(vf, live ? valCol : U_MUT, vs, x + w / 2, y + 16 + (h - 16) / 2, UA_CENTER, UV_MID);
+}
+
+static uint16_t uiAqiColor(const String& s) {
+  if (!s.length()) return U_MUT;
+  int v = s.toInt();
+  if (v <= 50)  return U_GRN;
+  if (v <= 100) return U_YEL;
+  if (v <= 150) return U_ORNG;
+  return U_ERR;
+}
+static uint16_t uiAlertColor(const String& c) {
+  if (c == "red")    return U_ERR;
+  if (c == "orange") return U_ORNG;
+  if (c == "yellow") return U_YEL;
+  if (c == "blue")   return U_ACC;
+  if (c == "white" || c == "black") return U_TEXT;
+  return U_WARN;
+}
+
+static void uiDrawWeatherPage() {
+  const WeatherData& wx = wxView;
+
+  // ---------- 数据无效 (未配置 / 等待 / 获取失败): 整块提示 ----------
+  if (!wx.valid) {
+    int x = 10, y = 60, w = 780, h = 385;
+    uiPanelFrame(x, y, w, h, true);
+    String city = cfg.wCityName.length() ? cfg.wCityName : String("--");
+    int cityW = min(uiTextW(UF30, city), 400);
+    uiText(UF30, U_TEXT, uiEllipsizeW(UF30, city, 400), x + 24, y + 34, UA_LEFT, UV_MID);
+    uiText(UF20, U_MUT, TXT_WX_TITLE, x + 24 + cityW + 12, y + 38, UA_LEFT, UV_MID);
+    uiDrawWeatherIcon(x + w / 2 - 150, y + 162, 108, 101);
+    uiText(UF76, U_DIM, "--°", x + w / 2 - 82, y + 160, UA_LEFT, UV_MID);
+    bool notCfg = (wx.error.indexOf("未配置") >= 0);
+    if (notCfg) {
+      String line1 = cfg.wKey.length() ? String("等待获取天气数据") : String(TXT_WX_NOCFG);
+      uiText(UF30, U_WARN, line1, x + w / 2, y + 280, UA_CENTER, UV_MID);
+      if (!cfg.wKey.length()) {
+        uiText(UF20, U_MUT, TXT_WX_NOCFG1, x + w / 2, y + 318, UA_CENTER, UV_MID);
+        uiText(UF20, U_MUT, TXT_WX_NOCFG2, x + w / 2, y + 348, UA_CENTER, UV_MID);
+      }
+    } else {
+      uiText(UF30, U_ERR, TXT_WX_ERR, x + w / 2, y + 276, UA_CENTER, UV_MID);
+      uiTextWrap(UF20, U_MUT, wx.error.length() ? wx.error : String(TXT_WX_NODATA), x + w / 2, y + 312, w - 140, 8);
+    }
+    return;
+  }
+
+  // ================= 布局 (800x480, 顶栏 52, 底栏 456) =================
+  // 左列 x 10..282 (实况 + 时光机) | 中列 x 290..536 (分钟降水/空气质量/天气指数) | 右列 x 544..790 (未来三天/天气预警/天文)
+  const int LX = 10, LW = 272;
+  const int MX = 290, MW = 246;
+  const int RX = 544, RW = 246;
+
+  // ---------- 左列: 实况 (2x2 小格完整显示 湿度/风向/风力/气压) ----------
+  {
+    int x = LX, y = 60, w = LW, h = 256;
+    uiPanelFrame(x, y, w, h, true);
+    String city = cfg.wCityName.length() ? cfg.wCityName : String("--");
+    int cityW = min(uiTextW(UF30, city), 160);
+    uiText(UF30, U_TEXT, uiEllipsizeW(UF30, city, 160), x + 16, y + 22, UA_LEFT, UV_MID);
+    uiText(UF20, U_MUT, TXT_WX_TITLE, x + 16 + cityW + 10, y + 24, UA_LEFT, UV_MID);
+    if (wx.updateTime.length()) uiText(UF16, U_MUT, wx.updateTime, x + w - 14, y + 22, UA_RIGHT, UV_MID);
+
+    // 图标 + 大号温度
+    uiDrawWeatherIcon(x + 46, y + 50, 78, wx.icon.toInt());
+    String tempS = (wx.temp.length() ? wx.temp : String("--")) + "°";
+    static const UiFontId FIT_T[3] = { UF76, UF52, UF38 };
+    UiFontId tf = uiFitFont(tempS, 138, 84, FIT_T, 3);
+    uiText(tf, U_TEXT, tempS, x + 132, y + 88, UA_LEFT, UV_MID);
+
+    // 天气状况 + 体感
+    String txt = wx.text.length() ? wx.text : String("--");
+    UiFontId wf = uiFitFont(txt, w - 120, 34, FIT_30_20, 3);
+    uiText(wf, U_ACC, uiEllipsizeW(wf, txt, w - 120), x + 16, y + 136, UA_LEFT, UV_MID);
+    if (wx.feels.length()) {
+      String fs = String(TXT_WX_FEELS) + " " + wx.feels + "°";
+      uiText(UF20, U_MUT, fs, x + w - 14, y + 138, UA_RIGHT, UV_MID);
+    }
+
+    // 湿度 / 风向 / 风力 / 气压 (2x2 小格)
+    int gx = 8, gy = 6;
+    int cw = (w - 24 - gx) / 2, ch = 46;
+    int ox = x + 12, oy = y + 152;
+    String humi = wx.humidity.length() ? (wx.humidity + "%") : String("-");
+    String wdir = wx.windDir.length() ? wx.windDir : String("-");
+    String wsc  = wx.windScale.length() ? (wx.windScale + TXT_WX_LEVEL) : String("-");
+    String pres = wx.pressure.length() ? (wx.pressure + "hPa") : String("-");
+    uiMiniCell(ox,          oy,          cw, ch, TXT_WX_HUMI, humi, U_TEXT, true);
+    uiMiniCell(ox + cw + gx, oy,         cw, ch, TXT_WX_WIND, wdir, U_TEXT, true);
+    uiMiniCell(ox,          oy + ch + gy, cw, ch, TXT_WX_SCALE, wsc, U_TEXT, true);
+    uiMiniCell(ox + cw + gx, oy + ch + gy, cw, ch, TXT_WX_PRESS, pres, U_TEXT, true);
+  }
+
+  // ---------- 左列: 天气指数 (生活指数, 较宽松 3 行) ----------
+  {
+    int x = LX, y = 324, w = LW, h = 121;
+    uiPanelFrame(x, y, w, h, true);
+    uiText(UF20, U_TITLE, TXT_WX_INDICES, x + 16, y + 22, UA_LEFT, UV_MID);
+    if (wx.idxN == 0) {
+      uiText(UF20, U_MUT, TXT_WX_NODATA, x + w / 2, y + 72, UA_CENTER, UV_MID);
+    } else {
+      int n = wx.idxN > 3 ? 3 : (int)wx.idxN;
+      for (int i = 0; i < n; ++i) {
+        int iy = y + 48 + i * 25;
+        String nm = wx.idx[i].name.length() ? wx.idx[i].name : String("--");
+        String ct = wx.idx[i].cat.length() ? wx.idx[i].cat : String("--");
+        uiText(UF20, U_MUT, uiEllipsizeW(UF20, nm, 104), x + 16, iy, UA_LEFT, UV_MID);
+        uiText(UF20, U_TEXT, uiEllipsizeW(UF20, ct, w - 16 - 16 - 110), x + w - 16, iy, UA_RIGHT, UV_MID);
+      }
+    }
+  }
+
+  // ---------- 中列: 分钟降水 ----------
+  {
+    int x = MX, y = 60, w = MW, h = 136;
+    uiPanelFrame(x, y, w, h, true);
+    uiText(UF20, U_TITLE, TXT_WX_MINUTELY, x + 14, y + 21, UA_LEFT, UV_MID);
+    String ms = wx.minSummary.length() ? wx.minSummary : String(TXT_WX_NOMIN);
+    uiText(UF16, wx.minSummary.length() ? U_TEXT : U_MUT, uiEllipsizeW(UF16, ms, w - 28), x + 14, y + 46, UA_LEFT, UV_MID);
+    // 12 根柱状条 (每根 5 分钟, 共 1 小时), 高度按最大值归一
+    int n = wx.minN > 12 ? 12 : (int)wx.minN;
+    int areaX = x + 13, areaW = w - 26, baseY = y + 118, maxH = 54;
+    uint16_t mx = 0;
+    for (int i = 0; i < n; ++i) if (wx.minP[i] > mx) mx = wx.minP[i];
+    int bw = 12, bg = (areaW - 12 * bw) / 11;
+    if (bg < 2) bg = 2;
+    for (int i = 0; i < 12; ++i) {
+      int bx = areaX + i * (bw + bg);
+      uint16_t v = (i < n) ? wx.minP[i] : 0;
+      if (n > 0 && mx > 0 && v > 0) {
+        int bh = (int)((uint32_t)v * maxH / mx);
+        if (bh < 4) bh = 4;
+        canvas.fillRoundRect(bx, baseY - bh, bw, bh, 2, U_ACC);
+      } else {
+        canvas.fillRoundRect(bx, baseY - 2, bw, 2, 1, U_DIM);
+      }
+    }
+  }
+
+  // ---------- 中列: 空气质量 ----------
+  {
+    int x = MX, y = 204, w = MW, h = 154;
+    uiPanelFrame(x, y, w, h, true);
+    uiText(UF20, U_TITLE, TXT_WX_AIR, x + 14, y + 21, UA_LEFT, UV_MID);
+    if (!wx.airAqi.length()) {
+      uiText(UF20, U_MUT, TXT_WX_NOAIR, x + w / 2, y + 84, UA_CENTER, UV_MID);
+    } else {
+      uint16_t ac = uiAqiColor(wx.airAqi);
+      String aqiS = wx.airAqi;
+      String catS = wx.airCat.length() ? wx.airCat : String("--");
+      int aqiW = uiTextW(UF52, aqiS);
+      int catW = uiTextW(UF30, catS);
+      int totalW = aqiW + 12 + catW;
+      int sx = x + (w - totalW) / 2;
+      if (sx < x + 14) sx = x + 14;
+      int cy = y + 84;
+      uiText(UF52, ac, aqiS, sx, cy, UA_LEFT, UV_MID);
+      uiText(UF30, ac, catS, sx + aqiW + 12, cy, UA_LEFT, UV_MID);
+      String p1 = String("PM2.5 ") + (wx.pm25.length() ? wx.pm25 : "--");
+      String p2 = String("PM10 ") + (wx.pm10.length() ? wx.pm10 : "--");
+      uiText(UF20, U_MUT, p1, x + 16, y + 128, UA_LEFT, UV_MID);
+      uiText(UF20, U_MUT, p2, x + w - 14, y + 128, UA_RIGHT, UV_MID);
+    }
+  }
+
+  // ---------- 右列: 未来三天 ----------
+  {
+    int x = RX, y = 60, w = RW, h = 208;
+    uiPanelFrame(x, y, w, h, true);
+    uiText(UF20, U_TITLE, TXT_WX_FORECAST, x + 14, y + 21, UA_LEFT, UV_MID);
+    bool anyDay = false;
+    for (int i = 0; i < 3; ++i) if (wx.day[i].date.length()) { anyDay = true; break; }
+    if (!anyDay) {
+      uiText(UF20, U_MUT, TXT_WX_NODAYS, x + w / 2, y + h / 2, UA_CENTER, UV_MID);
+    } else {
+      const char* dayLabel[3] = { TXT_WX_TODAY, TXT_WX_TOMORROW, TXT_WX_DAYAFTER };
+      int rowH = 49, gap = 5, sy = y + 38;
+      for (int i = 0; i < 3; ++i) {
+        int ry = sy + i * (rowH + gap);
+        canvas.fillRoundRect(x + 12, ry, w - 24, rowH, 8, U_IN);
+        canvas.drawRoundRect(x + 12, ry, w - 24, rowH, 8, U_LINE);
+        String dt = wx.day[i].date;
+        if (dt.length() >= 10) dt = dt.substring(5, 7) + "/" + dt.substring(8, 10);
+        uiText(UF16, U_TEXT, dayLabel[i], x + 22, ry + 15, UA_LEFT, UV_MID);
+        uiText(UF16, U_MUT, dt, x + 22, ry + 34, UA_LEFT, UV_MID);
+        String tx = wx.day[i].text;
+        UiFontId cf = uiFitFont(tx, 78, 26, FIT_30_20, 3);
+        uiText(cf, U_ACC, uiEllipsizeW(cf, tx, 78), x + 108, ry + rowH / 2, UA_CENTER, UV_MID);
+        String hi = (wx.day[i].tmax.length() ? wx.day[i].tmax : String("--")) + "°";
+        String lo = (wx.day[i].tmin.length() ? wx.day[i].tmin : String("--")) + "°";
+        uiText(UF24, U_WARN, uiEllipsizeW(UF24, hi, 60), x + w - 14, ry + 15, UA_RIGHT, UV_MID);
+        uiText(UF20, U_ACC, uiEllipsizeW(UF20, lo, 60), x + w - 14, ry + 35, UA_RIGHT, UV_MID);
+      }
+    }
+  }
+
+  // ---------- 右列: 天气预警 ----------
+  {
+    int x = RX, y = 276, w = RW, h = 80;
+    uiPanelFrame(x, y, w, h, true);
+    uiText(UF16, U_TITLE, TXT_WX_ALERT, x + 12, y + 14, UA_LEFT, UV_MID);
+    if (wx.alertCount == 0 || !wx.alertTitle.length()) {
+      uiText(UF16, U_MUT, TXT_WX_NOWARN, x + w - 12, y + 30, UA_RIGHT, UV_MID);
+    } else {
+      uint16_t ac = uiAlertColor(wx.alertColor);
+      UiFontId af = uiFitFont(wx.alertTitle, w - 24, 28, FIT_24_16, 3);
+      uiText(af, ac, uiEllipsizeW(af, wx.alertTitle, w - 24), x + 12, y + 50, UA_LEFT, UV_MID);
+      if (wx.alertCount > 1) {
+        String more = String("共 ") + String(wx.alertCount) + "条";
+        uiText(UF16, U_MUT, more, x + w - 12, y + 15, UA_RIGHT, UV_MID);
+      }
+    }
+  }
+
+  // ---------- 天文 (向左扩展, 日出/日落/月相/月出 一行显示) ----------
+  {
+    int x = MX, y = 364, w = RX + RW - MX, h = 81;
+    uiPanelFrame(x, y, w, h, true);
+    uiText(UF16, U_TITLE, TXT_WX_ASTRO, x + 14, y + 14, UA_LEFT, UV_MID);
+    String sr = wx.sunrise.length() ? wx.sunrise : String("--:--");
+    String ss = wx.sunset.length()  ? wx.sunset  : String("--:--");
+    String mp = wx.moonPhase.length() ? wx.moonPhase : String("--");
+    String mr = wx.moonrise.length() ? wx.moonrise : String("--:--");
+    const char* labs[4] = { TXT_WX_SUNRISE, TXT_WX_SUNSET, TXT_WX_MOON, TXT_WX_MOONRISE };
+    String vals[4] = { sr, ss, mp, mr };
+    uint16_t cols[4] = { U_TEXT, U_WARN, U_TEXT, U_TEXT };
+    int slotW = (w - 28) / 4;
+    int ly = y + 54;
+    for (int i = 0; i < 4; ++i) {
+      int sx = x + 14 + i * slotW;
+      uiText(UF20, U_MUT, labs[i], sx, ly, UA_LEFT, UV_MID);
+      int lw = uiTextW(UF20, labs[i]) + 8;
+      UiFontId vf = uiFitFont(vals[i], slotW - lw - 4, 26, FIT_24_16, 3);
+      uiText(vf, cols[i], uiEllipsizeW(vf, vals[i], slotW - lw - 4), sx + lw, ly, UA_LEFT, UV_MID);
+    }
+  }
+}
+
+// ============================ 第 3 页: 万年历 ============================
+static int32_t uiDaysFromCivil(int y, int m, int d) {
+  y -= m <= 2;
+  int era = (y >= 0 ? y : y - 399) / 400;
+  int yoe = y - era * 400;
+  int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + doe - 719468;
+}
+static int uiWeekday(int y, int m, int d) {
+  int32_t z = uiDaysFromCivil(y, m, d);
+  int w = (int)((z + 4) % 7);
+  if (w < 0) w += 7;
+  return w;  // 0=周日 .. 6=周六
+}
+static int uiDaysInMonth(int y, int m) {
+  static const int dm[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
+  if (m == 2) return ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0) ? 29 : 28;
+  return dm[m - 1];
+}
+static bool uiIsFestDay(int y, int m, int d) {
+  int lo = 0, hi = CAL_FEST_OCC_N - 1;
+  while (lo <= hi) {
+    int mid = (lo + hi) >> 1;
+    const CalFestOcc& o = CAL_FEST_OCC[mid];
+    int c = (o.year != y) ? (o.year < y ? -1 : 1) : (o.mon != m ? (o.mon < m ? -1 : 1) : (o.day < d ? -1 : (o.day > d ? 1 : 0)));
+    if (c == 0) return true;
+    if (c < 0) lo = mid + 1; else hi = mid - 1;
+  }
+  return false;
+}
+// 农历数据查询 (calendar_data.h 的每日表: bit9=闰月, bit5..8=月, bit0..4=日)
+static bool uiLunarGet(int y, int m, int d, int& lm, int& ld, bool& leap) {
+  int32_t off = uiDaysFromCivil(y, m, d) - uiDaysFromCivil(CAL_YEAR0, 1, 1);
+  if (off < 0 || off >= CAL_DAYS) return false;
+  uint16_t v = CAL_LUNAR_DAILY[off];
+  leap = (v & 0x200) != 0;
+  lm = (v >> 5) & 0x0F; ld = v & 0x1F;
+  return lm >= 1 && lm <= 12 && ld >= 1 && ld <= 30;
+}
+static String uiLunarToday(int y, int m, int d) {
+  int lm = 0, ld = 0; bool leap = false;
+  if (!uiLunarGet(y, m, d, lm, ld, leap)) return "";
+  String s;
+  if (leap) s += TXT_CAL_RUN;
+  s += TXT_LUNAR_MONTH[lm - 1];
+  s += TXT_CAL_MONTH;
+  s += TXT_LUNAR_DAY[ld];
+  return s;
+}
+// 月历格子里显示的农历: 初一显示月名 (如「冬月」「闰冬月」), 其余显示 初二…三十
+static String uiLunarCellText(int y, int m, int d) {
+  int lm = 0, ld = 0; bool leap = false;
+  if (!uiLunarGet(y, m, d, lm, ld, leap)) return "";
+  if (ld == 1) {
+    String s;
+    if (leap) s += TXT_CAL_RUN;
+    s += TXT_LUNAR_MONTH[lm - 1];
+    s += TXT_CAL_MONTH;
+    return s;
+  }
+  return String(TXT_LUNAR_DAY[ld]);
+}
+
+// 万年历布局常量 (绘制与触摸命中共用)
+static constexpr int CAL_X = 10, CAL_Y = 60, CAL_W = 502, CAL_H = 372;
+static constexpr int CAL_BTN_Y = CAL_Y + 13, CAL_BTN_H = 34;
+static constexpr int CAL_NEXT_X  = CAL_X + CAL_W - 16 - 34;          // 下一月箭头 (34x34)
+static constexpr int CAL_PREV_X  = CAL_NEXT_X - 6 - 34;              // 上一月箭头
+static constexpr int CAL_TODAY_X = CAL_PREV_X - 8 - 58;              // 「今天」按钮 (58x34)
+static constexpr int CAL_TODAY_W = 58, CAL_ARROW_W = 34;
+
+static void uiDrawCalendarPage() {
+  time_t now = time(nullptr);
+  struct tm tmv = {};
+  if (now > 1700000000) localtime_r(&now, &tmv);
+  else { tmv.tm_year = 126; tmv.tm_mon = 0; tmv.tm_mday = 1; }
+  int todayY = tmv.tm_year + 1900, todayM = tmv.tm_mon + 1, todayD = tmv.tm_mday;
+  int Y = (gCalYear >= CAL_YEAR0 && gCalYear <= CAL_YEAR1) ? gCalYear : todayY;
+  int M = (gCalMonth >= 1 && gCalMonth <= 12) ? gCalMonth : todayM;
+  if (Y < CAL_YEAR0) { Y = CAL_YEAR0; M = 1; }
+  if (Y > CAL_YEAR1) { Y = CAL_YEAR1; M = 12; }
+  bool isCurMonth = (Y == todayY && M == todayM);
+
+  // 左: 月历
+  int x = CAL_X, y = CAL_Y, w = CAL_W, h = CAL_H;
+  uiPanelFrame(x, y, w, h, true);
+  String title = String(Y) + TXT_CAL_YEAR + String(M) + TXT_CAL_MONTH;
+  uiText(UF30, U_TEXT, title, x + 18, y + 30, UA_LEFT, UV_MID);
+
+  // 今天的农历 (显示在标题与按钮之间)
+  String lunar = uiLunarToday(todayY, todayM, todayD);
+  if (lunar.length()) {
+    uiText(UF20, U_MUT, String(TXT_CAL_LUNAR) + " " + lunar, CAL_TODAY_X - 10, y + 31, UA_RIGHT, UV_MID);
+  }
+
+  // 月份切换按钮: [今天] [‹] [›]
+  canvas.fillRoundRect(CAL_TODAY_X, CAL_BTN_Y, CAL_TODAY_W, CAL_BTN_H, 8, isCurMonth ? U_IN : U_CARD);
+  canvas.drawRoundRect(CAL_TODAY_X, CAL_BTN_Y, CAL_TODAY_W, CAL_BTN_H, 8, isCurMonth ? U_LINE : U_ACC);
+  uiText(UF20, isCurMonth ? U_MUT : U_ACC, TXT_CAL_TODAY, CAL_TODAY_X + CAL_TODAY_W / 2, CAL_BTN_Y + CAL_BTN_H / 2, UA_CENTER, UV_MID);
+  canvas.fillRoundRect(CAL_PREV_X, CAL_BTN_Y, CAL_ARROW_W, CAL_BTN_H, 8, U_IN);
+  canvas.drawRoundRect(CAL_PREV_X, CAL_BTN_Y, CAL_ARROW_W, CAL_BTN_H, 8, U_LINE);
+  canvas.fillTriangle(CAL_PREV_X + 20, CAL_BTN_Y + 8, CAL_PREV_X + 20, CAL_BTN_Y + CAL_BTN_H - 8,
+                      CAL_PREV_X + 12, CAL_BTN_Y + CAL_BTN_H / 2, U_TEXT);
+  canvas.fillRoundRect(CAL_NEXT_X, CAL_BTN_Y, CAL_ARROW_W, CAL_BTN_H, 8, U_IN);
+  canvas.drawRoundRect(CAL_NEXT_X, CAL_BTN_Y, CAL_ARROW_W, CAL_BTN_H, 8, U_LINE);
+  canvas.fillTriangle(CAL_NEXT_X + 14, CAL_BTN_Y + 8, CAL_NEXT_X + 14, CAL_BTN_Y + CAL_BTN_H - 8,
+                      CAL_NEXT_X + 22, CAL_BTN_Y + CAL_BTN_H / 2, U_TEXT);
+
+  canvas.fillRect(x + 16, y + 58, w - 32, 1, U_LINE);
+
+  int colW = (w - 24) / 7;              // 68
+  int gx = x + (w - colW * 7) / 2;
+  int wy = y + 74;                      // 星期头
+  for (int c = 0; c < 7; ++c) {
+    char wc[4] = {0};                 // 3 字节 UTF-8 + 结束符
+    const char* wk = TXT_CAL_WEEK;
+    wc[0] = wk[c * 3]; wc[1] = wk[c * 3 + 1]; wc[2] = wk[c * 3 + 2];
+    uint16_t col = (c == 0 || c == 6) ? U_WARN : U_MUT;
+    uiText(UF20, col, wc, gx + c * colW + colW / 2, wy, UA_CENTER, UV_MID);
+  }
+  int gridTop = y + 94;
+  int rowH = (h - 94 - 8) / 6;          // 45
+  int firstW = uiWeekday(Y, M, 1);
+  int dim = uiDaysInMonth(Y, M);
+  int prevM = (M == 1) ? 12 : M - 1, prevY = (M == 1) ? Y - 1 : Y;
+  int prevDim = uiDaysInMonth(prevY, prevM);
+  for (int i = 0; i < 42; ++i) {
+    int c = i % 7, r = i / 7;
+    int dayNum, yy = Y, mm = M;
+    bool cur = true;
+    int dseq = i - firstW + 1;
+    if (dseq < 1) { dayNum = prevDim + dseq; yy = prevY; mm = prevM; cur = false; }
+    else if (dseq > dim) { dayNum = dseq - dim; mm = (M == 12) ? 1 : M + 1; yy = (M == 12) ? Y + 1 : Y; cur = false; }
+    else dayNum = dseq;
+    int cx = gx + c * colW + colW / 2;
+    int cy = gridTop + r * rowH + rowH / 2;
+    bool isToday = cur && yy == todayY && mm == todayM && dayNum == todayD;
+    if (isToday) {
+      canvas.fillRoundRect(cx - 26, cy - 21, 52, 42, 9, U_ACC);
+    }
+    uint16_t colNum, colLun;
+    if (isToday)      { colNum = U_BG;  colLun = U_BG; }
+    else if (!cur)    { colNum = U_DIM; colLun = U_DIM; }
+    else {
+      colNum = (c == 0 || c == 6) ? U_WARN : U_TEXT;
+      colLun = uiIsFestDay(yy, mm, dayNum) ? U_ACC : U_MUT;
+    }
+    // 公历日 (上) + 农历日 (下)
+    uiText(UF24, colNum, String(dayNum), cx, cy - 9, UA_CENTER, UV_MID);
+    String ltxt = uiLunarCellText(yy, mm, dayNum);
+    if (ltxt.length()) uiText(UF16, colLun, ltxt, cx, cy + 12, UA_CENTER, UV_MID);
+  }
+
+  // 右: 节日倒计时 (始终以今天为基准)
+  int fx = 522, fy = 60, fw = 268, fh = 372;
+  uiPanelFrame(fx, fy, fw, fh, true);
+  uiText(UF24, U_TITLE, TXT_CAL_FEST, fx + 16, fy + 25, UA_LEFT, UV_MID);
+  canvas.fillRect(fx + 14, fy + 46, fw - 28, 1, U_LINE);
+  int rowH2 = 51;
+  int ly = fy + 54;
+  int shown = 0;
+  int32_t todaySerial = uiDaysFromCivil(todayY, todayM, todayD);
+  // 二分找到第一个 >= 今天 的节日
+  int lo = 0, hi = CAL_FEST_OCC_N;
+  while (lo < hi) {
+    int mid = (lo + hi) >> 1;
+    const CalFestOcc& o = CAL_FEST_OCC[mid];
+    int32_t os = uiDaysFromCivil(o.year, o.mon, o.day);
+    if (os < todaySerial) lo = mid + 1; else hi = mid;
+  }
+  for (int i = lo; i < CAL_FEST_OCC_N && shown < 6; ++i, ++shown) {
+    const CalFestOcc& o = CAL_FEST_OCC[i];
+    int32_t os = uiDaysFromCivil(o.year, o.mon, o.day);
+    int32_t diff = os - todaySerial;
+    int ry = ly + shown * rowH2;
+    if (shown) canvas.fillRect(fx + 16, ry, fw - 32, 1, U_LINE);
+    String name = CAL_FEST_NAMES[o.fid];
+    uiText(UF24, U_TEXT, name, fx + 16, ry + 15, UA_LEFT, UV_MID);
+    String dt = String(o.mon) + TXT_CAL_MONTH + String(o.day) + TXT_CAL_DAY;
+    uiText(UF16, U_MUT, dt, fx + 16, ry + 38, UA_LEFT, UV_MID);
+    if (diff == 0) {
+      uiText(UF24, U_OK, TXT_CAL_TODAY, fx + fw - 16, ry + 26, UA_RIGHT, UV_MID);
+    } else {
+      String txt = String(TXT_CAL_LEFT) + String((int)diff) + TXT_CAL_DAYSFX;
+      uiText(UF24, U_ACC, txt, fx + fw - 16, ry + 26, UA_RIGHT, UV_MID);
+    }
+  }
+}
+
+// ============================ 底部页码/提示 ============================
+static String uiPageName(uint8_t p) {
+  if (p == 0) return String(TXT_UI_PAGE0);
+  if (p == 1) return String(TXT_UI_PAGE1);
+  if (p == 2) return String(TXT_UI_PAGE2);
+  return String(TXT_UI_PAGE3);
+}
+
+static void uiDrawFooter() {
+  int cy = 456;
+  uiText(UF20, U_MUT, uiPageName(gUiPage), 18, cy, UA_LEFT, UV_MID);
+
+  int dw = 28, dh = 7, dg = 10;
+  int totalW = UI_PAGES * dw + (UI_PAGES - 1) * dg;
+  int sx = (UI_W - totalW) / 2;
+  for (int i = 0; i < UI_PAGES; ++i) {
+    canvas.fillRoundRect(sx + i * (dw + dg), cy - dh / 2, dw, dh, 3, (i == gUiPage) ? U_ACC : U_LINE);
+  }
+
+  uiText(UF20, U_MUT, TXT_UI_SWIPE, UI_W - 18, cy, UA_RIGHT, UV_MID);
+}
+
+// 底部页面指示条: 返回触点 x 落在第几个指示条上 (0..UI_PAGES-1), 不在范围内返回 -1
+static int uiPageDotAt(int x) {
+  const int dw = 28, dg = 10;
+  int totalW = UI_PAGES * dw + (UI_PAGES - 1) * dg;
+  int sx = (UI_W - totalW) / 2;
+  if (x >= sx - 8 && x <= sx + totalW + 8) {
+    int i = (x - sx + dg / 2) / (dw + dg);
+    if (i < 0) i = 0;
+    if (i >= UI_PAGES) i = UI_PAGES - 1;
+    return i;
+  }
+  return -1;
+}
+
+// ============================ 整屏渲染 ============================
+static void uiRender() {
+  if (!gUiReady || !gPanel) return;
+  if (gUiScreen == UI_SCR_SETUP)   { return; }   // 配网/连接/IP 引导画面独立绘制, 不被数据刷新覆盖
+  if (gUiScreen == UI_SCR_CONNECT) { return; }
+  if (gUiScreen == UI_SCR_IP)      { return; }
+  gUiScreen = UI_SCR_DASH;
+  if (gDataMux) xSemaphoreTake(gDataMux, portMAX_DELAY);
+  for (uint8_t i = 0; i < cfg.devCount && i < MAX_DEVICES; ++i) updateStale(devView[i]);
+  canvas.fillSprite(U_BG);
+  uiTopBar(nullptr, 0);
+  if (gUiPage == 0)      uiDrawOverviewPage();
+  else if (gUiPage == 1) uiDrawBatteryPage();
+  else if (gUiPage == 2) uiDrawWeatherPage();
+  else                   uiDrawCalendarPage();
+  uiDrawFooter();
+  if (gDataMux) xSemaphoreGive(gDataMux);
+  flushCanvas();
+}
+
+static void uiSetPage(uint8_t p) {
+  if (gUiScreen != UI_SCR_DASH) return;
+  if (p >= UI_PAGES) p = UI_PAGES - 1;
+  gUiLastActMs = millis();
+  if (p == gUiPage) return;
+  gUiPage = p;
+  uiRender();
+}
+
+static void uiSwitchPage(bool next) {
+  if (gUiScreen != UI_SCR_DASH) return;
+  uint8_t p = next ? (uint8_t)((gUiPage + 1) % UI_PAGES) : (uint8_t)((gUiPage + UI_PAGES - 1) % UI_PAGES);
+  uiSetPage(p);
+}
+
+// 万年历翻月 / 返回当月 (触摸点击处理)
+static void uiCalShiftMonth(int dm) {
+  int y = (gCalYear >= CAL_YEAR0 && gCalYear <= CAL_YEAR1) ? gCalYear : 0;
+  int m = (gCalMonth >= 1 && gCalMonth <= 12) ? gCalMonth : 0;
+  if (!y || !m) {
+    time_t now = time(nullptr);
+    struct tm tv = {};
+    if (now > 1700000000) localtime_r(&now, &tv);
+    else { tv.tm_year = 126; tv.tm_mon = 0; }
+    y = tv.tm_year + 1900; m = tv.tm_mon + 1;
+  }
+  m += dm;
+  if (m < 1)  { m = 12; y--; }
+  if (m > 12) { m = 1;  y++; }
+  if (y < CAL_YEAR0) { y = CAL_YEAR0; m = 1; }
+  if (y > CAL_YEAR1) { y = CAL_YEAR1; m = 12; }
+  gCalYear = y; gCalMonth = m;
+  uiRender();
+}
+// 返回 true 表示点击落在日历导航区域并被处理
+static bool uiCalTap(int px, int py) {
+  if (gUiScreen != UI_SCR_DASH || gUiPage != 3) return false;
+  if (py < CAL_BTN_Y || py > CAL_BTN_Y + CAL_BTN_H) return false;
+  if (px >= CAL_TODAY_X && px <= CAL_TODAY_X + CAL_TODAY_W) {
+    gCalYear = 0; gCalMonth = 0;     // 0 = 跟随今天 (返回当月)
+    Serial.println("[TP] calendar -> today");
+    uiRender();
+    return true;
+  }
+  if (px >= CAL_PREV_X && px <= CAL_PREV_X + CAL_ARROW_W) {
+    Serial.println("[TP] calendar -> prev month");
+    uiCalShiftMonth(-1);
+    return true;
+  }
+  if (px >= CAL_NEXT_X && px <= CAL_NEXT_X + CAL_ARROW_W) {
+    Serial.println("[TP] calendar -> next month");
+    uiCalShiftMonth(1);
+    return true;
+  }
+  return false;
+}
+
+// ============================ 配网 / 连接 / IP引导 画面 ============================
+static void uiDrawQr(int x, int y, int scale) {
+  const int n = QR_SETUP_N;
+  const int size = n * scale;
+  const int pad = 10;
+  canvas.fillRoundRect(x - pad, y - pad, size + pad * 2, size + pad * 2, 10, RGB565(0xffffff));
+  for (int r = 0; r < n; ++r) {
+    const char* row = QR_SETUP_ROWS[r];
+    int c = 0;
+    while (c < n) {
+      if (row[c] == '1') {
+        int c0 = c;
+        while (c < n && row[c] == '1') ++c;
+        canvas.fillRect(x + c0 * scale, y + r * scale, (c - c0) * scale, scale, RGB565(0x000000));
+      } else {
+        ++c;
+      }
+    }
+  }
+}
+
+static void uiDrawSetupScreen() {
+  if (!gUiReady) return;
+  gUiScreen = UI_SCR_SETUP;
+  canvas.fillSprite(U_BG);
+  uiTopBar(TXT_SETUP_TITLE, U_WARN);
+
+  uiText(UF30, U_ACC, TXT_SETUP_TITLE, 34, 86, UA_LEFT, UV_MID);
+
+  uiText(UF24, U_TEXT, TXT_STEP1, 34, 136, UA_LEFT, UV_MID);
+  uiText(UF30, U_WARN, gApSsid, 56, 176, UA_LEFT, UV_MID);
+
+  uiText(UF24, U_TEXT, TXT_STEP2, 34, 240, UA_LEFT, UV_MID);
+  uiText(UF24, U_TEXT, TXT_STEP3, 34, 288, UA_LEFT, UV_MID);
+
+  uiText(UF24, U_OK, TXT_NOTE1, 34, 360, UA_LEFT, UV_MID);
+
+  // 右侧: 配网网址二维码
+  const int qrScale = 6;
+  int qrX = UI_W - 26 - QR_SETUP_N * qrScale;
+  int qrY = 128;
+  uiDrawQr(qrX, qrY, qrScale);
+  uiText(UF24, U_TEXT, TXT_QR_HINT, qrX + QR_SETUP_N * qrScale / 2, qrY + QR_SETUP_N * qrScale + 28, UA_CENTER, UV_MID);
+  flushCanvas();
+}
+
+// 配网完成 (已连上路由器, 但 API Key / 设备尚未配置完): 居中大字显示设备 IP
+static void uiDrawIpScreen() {
+  if (!gUiReady) return;
+  gUiScreen = UI_SCR_IP;
+  canvas.fillSprite(U_BG);
+
+  String ip = WiFi.localIP().toString();
+  String sIp = String("IP:") + ip;
+  int cx = UI_W / 2;
+
+  uiText(UF30, U_OK, TXT_IP_DONE, cx, 58, UA_CENTER, UV_MID);
+  uiText(UF30, U_ACC, String(TXT_IP_SSID) + "：" + cfg.ssid, cx, 108, UA_CENTER, UV_MID);
+
+  canvas.fillRoundRect(40, 146, UI_W - 80, 126, 18, U_CARD);
+  canvas.drawRoundRect(40, 146, UI_W - 80, 126, 18, U_ACC);
+  // 整个 "IP:xxx" 用同一字体绘制, 字号按卡片宽度自动选择
+  UiFontId f = uiFitFont(sIp, UI_W - 80 - 40, 100, FIT_76_38, 3);
+  uiText(f, U_ACC, sIp, cx, 209, UA_CENTER, UV_MID);
+
+  uiText(UF24, U_TEXT, TXT_IP_VISIT, cx, 314, UA_CENTER, UV_MID);
+  uiText(UF24, U_WARN, TXT_IP_TODO1, cx, 356, UA_CENTER, UV_MID);
+  uiText(UF20, U_MUT, TXT_IP_TODO2, cx, 406, UA_CENTER, UV_MID);
+  flushCanvas();
+}
+
+static void uiDrawConnectingScreen() {
+  if (!gUiReady) return;
+  gUiScreen = UI_SCR_CONNECT;
+  canvas.fillSprite(U_BG);
+  uiTopBar(TXT_CONNECTING, U_WARN);
+  uiText(UF30, U_TEXT, TXT_CONNECTING, UI_W / 2, 212, UA_CENTER, UV_MID);
+  uiText(UF20, U_MUT, String("SSID: ") + cfg.ssid, UI_W / 2, 256, UA_CENTER, UV_MID);
+  flushCanvas();
+}
+
+#endif // DASH_UI_H
