@@ -94,7 +94,8 @@ static constexpr const char* BASE_OVERSEAS = "esa-api.solarahorizon.cn";
 static esp_lcd_panel_handle_t gPanel  = nullptr;
 static bool                   gUiReady = false;
 static lgfx::LGFX_Sprite      canvas;
-static uint16_t*              gFlushBuf = nullptr;   // 刷屏中转缓冲 (PSRAM): 交换画布字节序后交给 RGB 面板
+static uint16_t*              gPanelFb = nullptr;    // RGB 面板自带帧缓冲 (PSRAM): 字节序转换后直接写这里, 免去中转拷贝
+static uint32_t               gDbgDrawUs = 0, gDbgFlushUs = 0, gDbgSwapUs = 0, gDbgPushUs = 0;   // 渲染耗时诊断 (us)
 
 static bool initRgbPanel() {
   esp_lcd_rgb_panel_config_t c = {};
@@ -153,27 +154,16 @@ static bool initRgbPanel() {
   if (e == ESP_OK) e = esp_lcd_panel_init(gPanel);
   void* fb = nullptr;
   esp_lcd_rgb_panel_get_frame_buffer(gPanel, 1, &fb);
-  gFlushBuf = (uint16_t*)heap_caps_malloc((size_t)800 * 480 * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  Serial.printf("[LCD] ST7262 800x480 RGB565 ready (12MHz), fb=%p, flush=%p, init=%d\n", fb, gFlushBuf, (int)e);
+  gPanelFb = (uint16_t*)fb;
+  Serial.printf("[LCD] ST7262 800x480 RGB565 ready (12MHz), fb=%p, init=%d\n", fb, (int)e);
   return e == ESP_OK;
 }
 
 static void flushCanvas() {
   if (!gPanel || !gUiReady) return;
-  const uint16_t* src = (const uint16_t*)canvas.getBuffer();
-  if (!src) return;
-  if (gFlushBuf) {
-    // LovyanGFX 画布 (rgb565_2Byte) 按大端存放每个像素, 而 RGB 面板帧缓冲是原生小端 RGB565,
-    // 这里逐像素交换高低字节, 保证颜色正确
-    uint16_t* dst = gFlushBuf;
-    for (int i = 0; i < 800 * 480; ++i) {
-      uint16_t v = src[i];
-      dst[i] = (uint16_t)((v >> 8) | (v << 8));
-    }
-    esp_lcd_panel_draw_bitmap(gPanel, 0, 0, 800, 480, dst);
-  } else {
-    esp_lcd_panel_draw_bitmap(gPanel, 0, 0, 800, 480, canvas.getBuffer());
-  }
+  // 画布已直接包裹 RGB 面板帧缓冲 (见 uiBegin): 绘制就是写入 LCD 帧缓冲,
+  // 不再需要字节序转换或整屏拷贝, 屏幕由 RGB 面板连续扫描刷新。
+  gDbgSwapUs = gDbgPushUs = gDbgFlushUs = 0;
 }
 
 static void touchPoll();   // 定义在后面 (GT911 轮询, 在 idleDelay 里也会调用)
@@ -1429,6 +1419,7 @@ static constexpr int      TP_FLICK_DIST     = 18;    // 快速轻扫判定位移
 static constexpr uint32_t TP_FLICK_MS       = 260;   // 快速轻扫时限
 static constexpr uint32_t TP_SWIPE_COOLDOWN = 160;   // 翻页后冷却 (ms)
 static constexpr uint32_t TP_TAP_COOLDOWN   = 140;
+static constexpr uint32_t TP_CAL_COOLDOWN   = 50;    // 万年历翻月/今天按钮: 按下即响应, 冷却只需防抖
 
 static void touchPoll() {
   if (!gTpAddr) return;
@@ -1462,6 +1453,14 @@ static void touchPoll() {
       gTpDown = true; gTpSwiped = false;
       gTpX0 = gTpLX = x; gTpY0 = gTpLY = y;
       gTpDownMs = now;
+      // 万年历 [‹] [今天] [›]: 手指按下即响应 (不必等抬手, 消除按住时长和抬手延迟);
+      // 本次触摸已被消费 -> 标记 gTpSwiped, 之后的移动/抬手不再触发滑动或二次点击。
+      if (gUiScreen == UI_SCR_DASH && gUiPage == 3 &&
+          (int32_t)(now - gTpCooldownUntil) >= 0 &&
+          uiCalTap(x, y)) {
+        gTpSwiped = true;
+        gTpCooldownUntil = now + TP_CAL_COOLDOWN;
+      }
     } else {
       gTpLX = x; gTpLY = y;
       if (!gTpSwiped && (int32_t)(now - gTpCooldownUntil) >= 0) {
@@ -2094,7 +2093,7 @@ static void handleSetup() {
 }
 
 // ============================ 系统信息 / 在线升级 (OTA) ============================
-static const char FW_VERSION[] = "2026.12.25.19";
+static const char FW_VERSION[] = "2026.12.25.22";
 #define OTA_REPO_OWNER "o364304975"
 #define OTA_REPO_NAME  "XY-GF"
 #define OTA_BRANCH     "main"
@@ -2423,6 +2422,11 @@ static void handleSysInfo() {
   doc["heap_total"]= ESP.getHeapSize();
   doc["psram_size"]= ESP.getPsramSize();
   doc["psram_free"]= ESP.getFreePsram();
+  doc["render_us"] = gDbgDrawUs;    // 最近一次页面绘制耗时
+  doc["flush_us"]  = gDbgFlushUs;   // 最近一次刷屏耗时 (字节序转换 + 推屏)
+  doc["swap_us"]   = gDbgSwapUs;    // 其中字节序转换耗时
+  doc["push_us"]   = gDbgPushUs;    // 其中推屏调用耗时
+  doc["fb"]        = (uint32_t)(uintptr_t)gPanelFb;
   doc["sketch_size"] = ESP.getSketchSize();
   doc["sketch_free"] = ESP.getFreeSketchSpace();
   uint32_t up = millis() / 1000;
@@ -2798,7 +2802,20 @@ void loop() {
       if (gNetDirty || (gWxDirty && gUiPage == 2)) {
         gNetDirty = false;
         gWxDirty = false;
-        if (gUiScreen == UI_SCR_DASH) uiRender();
+        if (gUiScreen == UI_SCR_DASH) {
+          bool need = true;
+          if (gUiPage == 3 && !gOtaUiActive) {
+            // 万年历页与设备数据无关, 只有顶栏「在线 N/M 台」会变:
+            // 在线台数没变就不整屏重绘, 避免后台每拉回一台设备就打断翻月/点击操作
+            int live = 0, tot = 0;
+            if (gDataMux) xSemaphoreTake(gDataMux, portMAX_DELAY);
+            for (uint8_t i = 0; i < cfg.devCount && i < MAX_DEVICES; ++i) updateStale(devData[i]);
+            uiOnlineStats(live, tot);
+            if (gDataMux) xSemaphoreGive(gDataMux);
+            need = (live != gUiTopLive || tot != gUiTopTot);
+          }
+          if (need) uiRender();
+        }
       }
     }
   }

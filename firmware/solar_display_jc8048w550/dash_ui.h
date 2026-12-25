@@ -201,10 +201,13 @@ static uint8_t gOtaUiProg   = 0;       // 0~100
 static String  gOtaUiText   = "";      // 详细提示文字
 
 static bool uiBegin() {
-  canvas.setPsram(true);
-  canvas.setColorDepth(lgfx::color_depth_t::rgb565_2Byte);
-  if (!canvas.createSprite(UI_W, UI_H)) {
-    Serial.println("[UI] canvas alloc failed");
+  // 画布直接包裹 RGB 面板帧缓冲 (原生小端 RGB565): 所有绘制直接落在 LCD 帧缓冲上,
+  // 省掉整屏字节序转换 + 推屏拷贝 (原先每次刷屏约 100ms), 触摸操作才能真正即时响应。
+  if (!gPanelFb) { Serial.println("[UI] panel fb not ready"); return false; }
+  canvas.setColorDepth(lgfx::color_depth_t::rgb565_nonswapped);
+  canvas.setBuffer(gPanelFb, UI_W, UI_H);
+  if (!canvas.getBuffer()) {
+    Serial.println("[UI] canvas wrap panel fb failed");
     return false;
   }
   gUiReady  = true;
@@ -441,6 +444,17 @@ static void uiCellBigPct(int x, int y, int w, int h, const char* label, bool liv
   uiText(f, col, vs, x + w / 2, cy, UA_CENTER, UV_MID);
 }
 
+// 在线统计 (顶栏胶囊显示依据): live = ok 且未过期台数, tot = 已配置台数
+// 顶栏每次绘制都会记录 gUiTopLive/gUiTopTot, 供 loop 判断是否需要重绘
+static int gUiTopLive = -1, gUiTopTot = -1;
+static void uiOnlineStats(int& live, int& tot) {
+  live = 0; tot = 0;
+  for (uint8_t i = 0; i < cfg.devCount && i < MAX_DEVICES; ++i) {
+    tot++;
+    if (devData[i].ok && !devData[i].stale) live++;
+  }
+}
+
 // 顶部状态栏: 左侧显示 日期 / 星期 / 时间 (按空间自适应字号), 右侧状态胶囊 (在线台数/更新时间 等)
 static void uiTopBar(const char* overrideStat, uint16_t overrideCol) {
   canvas.fillRect(0, 0, UI_W, 52, U_BG);
@@ -455,11 +469,11 @@ static void uiTopBar(const char* overrideStat, uint16_t overrideCol) {
   } else if (WiFi.status() != WL_CONNECTED) {
     s = TXT_CONNECTING; col = U_WARN;
   } else {
-    int liveN = 0;
-    for (uint8_t i = 0; i < cfg.devCount; ++i)
-      if (devData[i].ok && !devData[i].stale) liveN++;
+    int liveN = 0, totN = 0;
+    uiOnlineStats(liveN, totN);
+    gUiTopLive = liveN; gUiTopTot = totN;
     if (liveN > 0) {
-      s = String(TXT_UI_ONLINE) + " " + String(liveN) + "/" + String(cfg.devCount) + " " + TXT_UI_TAI;
+      s = String(TXT_UI_ONLINE) + " " + String(liveN) + "/" + String(totN) + " " + TXT_UI_TAI;
       col = U_OK;
     } else {
       s = TXT_UI_OFFLINE; col = U_ERR;
@@ -1043,7 +1057,8 @@ static void uiCalBtnRects(int xs[3], int ws[3]) {
   ws[0] = ws[1] = ws[2] = bw;
 }
 
-static void uiDrawCalendarPage() {
+// 左: 月历面板 (翻月时只需重绘这一块; 其余区域画面保持不变)
+static void uiDrawCalMonthPanel() {
   time_t now = time(nullptr);
   struct tm tmv = {};
   if (now > 1700000000) localtime_r(&now, &tmv);
@@ -1055,7 +1070,6 @@ static void uiDrawCalendarPage() {
   if (Y > CAL_YEAR1) { Y = CAL_YEAR1; M = 12; }
   bool isCurMonth = (Y == todayY && M == todayM);
 
-  // 左: 月历
   int x = CAL_X, y = CAL_Y, w = CAL_W, h = CAL_H;
   uiPanelFrame(x, y, w, h, true);
   String title = String(Y) + TXT_CAL_YEAR + String(M) + TXT_CAL_MONTH;
@@ -1127,8 +1141,16 @@ static void uiDrawCalendarPage() {
     String ltxt = uiLunarCellText(yy, mm, dayNum);
     if (ltxt.length()) uiText(UF16, colLun, ltxt, cx, cy + 12, UA_CENTER, UV_MID);
   }
+}
 
-  // 右: 节日倒计时 (始终以今天为基准)
+// 右: 节日倒计时 (始终以今天为基准, 与所选月份无关)
+static void uiDrawCalFestPanel() {
+  time_t now = time(nullptr);
+  struct tm tmv = {};
+  if (now > 1700000000) localtime_r(&now, &tmv);
+  else { tmv.tm_year = 126; tmv.tm_mon = 0; tmv.tm_mday = 1; }
+  int todayY = tmv.tm_year + 1900, todayM = tmv.tm_mon + 1, todayD = tmv.tm_mday;
+
   int fx = 522, fy = 60, fw = 268, fh = 372;
   uiPanelFrame(fx, fy, fw, fh, true);
   uiText(UF24, U_TITLE, TXT_CAL_FEST, fx + 16, fy + 25, UA_LEFT, UV_MID);
@@ -1162,6 +1184,11 @@ static void uiDrawCalendarPage() {
       uiText(UF24, U_ACC, txt, fx + fw - 16, ry + 26, UA_RIGHT, UV_MID);
     }
   }
+}
+
+static void uiDrawCalendarPage() {
+  uiDrawCalMonthPanel();
+  uiDrawCalFestPanel();
 }
 
 // ============================ 底部页码/提示 ============================
@@ -1247,6 +1274,7 @@ static void uiRender() {
   if (gUiScreen == UI_SCR_CONNECT) { return; }
   if (gUiScreen == UI_SCR_IP)      { return; }
   gUiScreen = UI_SCR_DASH;
+  uint32_t tDraw0 = micros();
   if (gDataMux) xSemaphoreTake(gDataMux, portMAX_DELAY);
   for (uint8_t i = 0; i < cfg.devCount && i < MAX_DEVICES; ++i) updateStale(devData[i]);
   canvas.fillSprite(U_BG);
@@ -1258,6 +1286,7 @@ static void uiRender() {
   uiDrawFooter();
   if (gOtaUiActive) uiDrawOtaOverlay();     // 升级中: 叠加进度卡片
   if (gDataMux) xSemaphoreGive(gDataMux);
+  gDbgDrawUs = micros() - tDraw0;
   flushCanvas();
 }
 
@@ -1300,6 +1329,15 @@ static void uiSwitchPage(bool next) {
   uiSetPage(p);
 }
 
+// 万年历翻月后只重绘左侧月历面板, 其余区域 (顶栏/底栏/右侧节日) 画面保持不变, 再整屏刷出
+static void uiCalRedraw() {
+  if (!gUiReady || gUiScreen != UI_SCR_DASH || gUiPage != 3 || gOtaUiActive) { uiRender(); return; }
+  uint32_t tDraw0 = micros();
+  uiDrawCalMonthPanel();
+  gDbgDrawUs = micros() - tDraw0;
+  flushCanvas();
+}
+
 // 万年历翻月 / 返回当月 (触摸点击处理)
 static void uiCalShiftMonth(int dm) {
   uiMarkActivity();
@@ -1318,7 +1356,7 @@ static void uiCalShiftMonth(int dm) {
   if (y < CAL_YEAR0) { y = CAL_YEAR0; m = 1; }
   if (y > CAL_YEAR1) { y = CAL_YEAR1; m = 12; }
   gCalYear = y; gCalMonth = m;
-  uiRender();
+  uiCalRedraw();
 }
 // 返回 true 表示点击落在日历导航区域并被处理
 static bool uiCalTap(int px, int py) {
@@ -1335,7 +1373,7 @@ static bool uiCalTap(int px, int py) {
   if (px >= bxs[1] && px <= bxs[1] + bws[1]) {
     gCalYear = 0; gCalMonth = 0;     // 0 = 跟随今天 (返回当月)
     Serial.println("[TP] calendar -> today");
-    uiRender();
+    uiCalRedraw();
     return true;
   }
   if (px >= bxs[2] && px <= bxs[2] + bws[2]) {

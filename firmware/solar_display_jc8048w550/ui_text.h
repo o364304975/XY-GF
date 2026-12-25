@@ -1,7 +1,7 @@
 #pragma once
 // ui_text.h — 微软雅黑点阵字库绘制 (4bpp alpha 混合) 到 LovyanGFX 画布
-// 画布为 rgb565_2Byte: 内存里是大端字节序 (高字节在前), 这里直接读写 canvas.getBuffer() 做透明混合,
-// 比逐字符调用 canvas.drawString 更省时且支持任意字号抗锯齿。
+// 画布直接包裹 RGB 面板帧缓冲 (rgb565_nonswapped): 内存里就是原生小端 RGB565, 这里直接读写
+// canvas.getBuffer() (与 fg 的 RGB565 位布局一致, 无需字节交换) 做透明混合。
 #include "ui_font.h"
 #include "ui_fb16.h"
 
@@ -9,7 +9,7 @@ enum UiFontId : uint8_t { UF16 = 0, UF20, UF24, UF30, UF38, UF52, UF76, UF_COUNT
 enum UiAlign  : uint8_t { UA_LEFT = 0, UA_CENTER, UA_RIGHT };
 enum UiValign : uint8_t { UV_TOP = 0, UV_MID, UV_BOT };
 
-static uint16_t* gUiBuf = nullptr;   // canvas 像素缓冲 (800x480, uint16 大端)
+static uint16_t* gUiBuf = nullptr;   // canvas 像素缓冲 (800x480, 原生小端 RGB565, 即面板帧缓冲)
 // 压缩字库运行期解压后的位图 (放 PSRAM): 主字库 + 16px 兜底点阵字库
 extern "C" size_t wxtinfl_mem_to_mem(void* pOut_buf, size_t out_buf_len, const void* pSrc_buf, size_t src_buf_len, int flags);
 static const uint8_t* gUiFontBits = nullptr;
@@ -120,33 +120,46 @@ static inline int uiTextW(UiFontId fid, const String& s) { return uiTextW(fid, s
 
 static inline void uiBlendPixel(int x, int y, uint16_t fg, uint8_t a) {
   if (x < 0 || x >= 800 || y < 0 || y >= 480) return;
-  uint16_t* cell = &gUiBuf[y * 800 + x];
-  uint16_t raw = *cell;
-  if (a >= 15) { *cell = (uint16_t)((fg >> 8) | (fg << 8)); return; }
-  uint16_t dst = (uint16_t)((raw >> 8) | (raw << 8));
+  uint16_t* cell = &gUiBuf[(size_t)y * 800 + x];
+  if (a >= 15) { *cell = fg; return; }
+  uint16_t dst = *cell;
   int fr = (fg >> 11) & 0x1F, fg6 = (fg >> 5) & 0x3F, fb = fg & 0x1F;
   int dr = (dst >> 11) & 0x1F, dg = (dst >> 5) & 0x3F, db = dst & 0x1F;
   int inv = 15 - a;
   int r = (fr * a + dr * inv + 7) / 15;
   int g = (fg6 * a + dg * inv + 7) / 15;
   int b = (fb * a + db * inv + 7) / 15;
-  uint16_t out = (uint16_t)((r << 11) | (g << 5) | b);
-  *cell = (uint16_t)((out >> 8) | (out << 8));
+  *cell = (uint16_t)((r << 11) | (g << 5) | b);
 }
 
 // 把单个 4bpp 字形混合到画布 (左上角 gx, gy)
+// 按行裁剪后直接操作行指针, 避免逐像素边界判断/乘法寻址 (整屏重绘时这是主要 CPU 开销)
 static inline void uiBlitGlyph(const UiGlyph* g, uint16_t fg, int gx, int gy) {
   if (!g->w || !g->h || !gUiFontBits) return;
+  int x0 = gx < 0 ? 0 : gx;
+  int x1 = gx + g->w; if (x1 > 800) x1 = 800;
+  int y0 = gy < 0 ? 0 : gy;
+  int y1 = gy + g->h; if (y1 > 480) y1 = 480;
+  if (x0 >= x1 || y0 >= y1) return;
   const uint8_t* bits = gUiFontBits + g->off;
   int rb = (g->w + 1) >> 1;
-  for (int row = 0; row < g->h; ++row) {
-    const uint8_t* rp = bits + row * rb;
-    int yy = gy + row;
-    if (yy < 0 || yy >= 480) continue;
-    for (int col = 0; col < g->w; ++col) {
+  const int fr = (fg >> 11) & 0x1F, fg6 = (fg >> 5) & 0x3F, fb = fg & 0x1F;
+  for (int yy = y0; yy < y1; ++yy) {
+    const uint8_t* rp = bits + (yy - gy) * rb;
+    uint16_t* cell = &gUiBuf[(size_t)yy * 800 + x0];
+    int col = x0 - gx;
+    for (int xx = x0; xx < x1; ++xx, ++cell, ++col) {
       uint8_t byte = rp[col >> 1];
       uint8_t a = (col & 1) ? (byte & 0x0F) : (byte >> 4);
-      if (a) uiBlendPixel(gx + col, yy, fg, a);
+      if (!a) continue;
+      if (a >= 15) { *cell = fg; continue; }
+      uint16_t dst = *cell;
+      int dr = (dst >> 11) & 0x1F, dg = (dst >> 5) & 0x3F, db = dst & 0x1F;
+      int inv = 15 - a;
+      int r = (fr * a + dr * inv + 7) / 15;
+      int g6 = (fg6 * a + dg * inv + 7) / 15;
+      int b = (fb * a + db * inv + 7) / 15;
+      *cell = (uint16_t)((r << 11) | (g6 << 5) | b);
     }
   }
 }
