@@ -2094,7 +2094,7 @@ static void handleSetup() {
 }
 
 // ============================ 系统信息 / 在线升级 (OTA) ============================
-static const char FW_VERSION[] = "2026.12.25.17";
+static const char FW_VERSION[] = "2026.12.25.18";
 #define OTA_REPO_OWNER "o364304975"
 #define OTA_REPO_NAME  "XY-GF"
 #define OTA_BRANCH     "main"
@@ -2275,40 +2275,46 @@ static void otaCheckAndUpdate(bool manual) {
   otaSet(2, 0, "正在检测更新…");
   gOtaLastMs = millis();
   gOtaLastCheck = otaNowStr();
-  String err, lastErr;
-  int code = 0;
+  String lastErr, rv, rf;
   int startIdx = -1;
-  // 依次尝试镜像获取 version.json
+  // 依次向每个镜像取 version.json, 取所有可用结果中版本号最高的那个:
+  // CDN (如 jsDelivr) 的 @main 缓存可能长时间滞后, 只看第一个成功的镜像会把旧版本误判成"已是最新"
   for (uint8_t i = 0; i < OTA_MIRROR_COUNT; ++i) {
     WiFiClientSecure c;
     c.setInsecure();
     c.setTimeout(8000);
     c.setHandshakeTimeout(8);
-    code = 0;
+    int code = 0;
     String e2;
-    // 加时间戳参数绕开 CDN/代理缓存, 保证每次都能取到最新 version.json
+    // 加时间戳参数尽量绕开代理缓存
     String vpath = otaMirrorPath(i, OTA_VERSION_REL) + "?t=" + String(millis());
     String body = wxRawGet(c, OTA_MIRROR_HOST[i], vpath, code, e2);
-    if (body.length()) { startIdx = (int)i; err = body; break; }
-    lastErr = e2;
-    Serial.printf("[OTA] mirror %s check fail: %s\n", OTA_MIRROR_HOST[i], e2.c_str());
+    c.stop();
+    if (!body.length()) {
+      lastErr = e2;
+      Serial.printf("[OTA] mirror %s check fail: %s\n", OTA_MIRROR_HOST[i], e2.c_str());
+      continue;
+    }
+    JsonDocument md;
+    if (deserializeJson(md, body)) {
+      lastErr = "版本信息解析失败";
+      Serial.printf("[OTA] mirror %s version json parse fail\n", OTA_MIRROR_HOST[i]);
+      continue;
+    }
+    String v = md["version"] | "";
+    String f = md["file"] | "";
+    Serial.printf("[OTA] mirror %s version=%s\n", OTA_MIRROR_HOST[i], v.c_str());
+    if (!v.length() || !f.length()) { lastErr = "版本信息不完整 (version/file)"; continue; }
+    if (!rv.length() || otaVerNewer(v, rv)) { rv = v; rf = f; startIdx = (int)i; }
   }
   if (startIdx < 0) {
     otaSet(5, 0, String("检查更新失败: ") + (lastErr.length() ? lastErr : String("网络错误")));
     Serial.printf("[OTA] check fail: %s\n", lastErr.c_str());
     return;
   }
-  String body = err;
-  JsonDocument d;
-  if (deserializeJson(d, body)) { otaSet(5, 0, "版本信息解析失败"); Serial.println("[OTA] version json parse fail"); return; }
-  String rv = d["version"] | "";
-  String rf = d["file"] | "";
-  if (rv.length()) {
-    if (gOtaMux) xSemaphoreTake(gOtaMux, portMAX_DELAY);
-    gOtaAvail = rv;
-    if (gOtaMux) xSemaphoreGive(gOtaMux);
-  }
-  if (!rv.length() || !rf.length()) { otaSet(5, 0, "版本信息不完整 (version/file)"); return; }
+  if (gOtaMux) xSemaphoreTake(gOtaMux, portMAX_DELAY);
+  gOtaAvail = rv;
+  if (gOtaMux) xSemaphoreGive(gOtaMux);
   if (rf.startsWith("/")) rf = rf.substring(1);
   if (!otaVerNewer(rv, FW_VERSION)) {
     otaSet(6, 100, String("已是最新版本 ") + FW_VERSION);
