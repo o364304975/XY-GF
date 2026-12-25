@@ -94,7 +94,8 @@ static constexpr const char* BASE_OVERSEAS = "esa-api.solarahorizon.cn";
 static esp_lcd_panel_handle_t gPanel  = nullptr;
 static bool                   gUiReady = false;
 static lgfx::LGFX_Sprite      canvas;
-static uint16_t*              gPanelFb = nullptr;    // RGB 面板自带帧缓冲 (PSRAM): 字节序转换后直接写这里, 免去中转拷贝
+static uint16_t*              gPanelFb = nullptr;    // RGB 面板自带帧缓冲 (PSRAM)
+static uint16_t*              gFlushBuf = nullptr;    // 刷屏中转缓冲 (PSRAM): 交换画布字节序后交给 RGB 面板
 static uint32_t               gDbgDrawUs = 0, gDbgFlushUs = 0, gDbgSwapUs = 0, gDbgPushUs = 0;   // 渲染耗时诊断 (us)
 
 static bool initRgbPanel() {
@@ -155,15 +156,36 @@ static bool initRgbPanel() {
   void* fb = nullptr;
   esp_lcd_rgb_panel_get_frame_buffer(gPanel, 1, &fb);
   gPanelFb = (uint16_t*)fb;
-  Serial.printf("[LCD] ST7262 800x480 RGB565 ready (12MHz), fb=%p, init=%d\n", fb, (int)e);
+  gFlushBuf = (uint16_t*)heap_caps_malloc((size_t)800 * 480 * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  Serial.printf("[LCD] ST7262 800x480 RGB565 ready (12MHz), fb=%p, flush=%p, init=%d\n", fb, gFlushBuf, (int)e);
   return e == ESP_OK;
 }
 
 static void flushCanvas() {
   if (!gPanel || !gUiReady) return;
-  // 画布已直接包裹 RGB 面板帧缓冲 (见 uiBegin): 绘制就是写入 LCD 帧缓冲,
-  // 不再需要字节序转换或整屏拷贝, 屏幕由 RGB 面板连续扫描刷新。
-  gDbgSwapUs = gDbgPushUs = gDbgFlushUs = 0;
+  uint32_t t0 = micros();
+  const uint16_t* src = (const uint16_t*)canvas.getBuffer();
+  if (!src) return;
+  if (gFlushBuf) {
+    // LovyanGFX 画布 (rgb565_2Byte) 按大端存放每个像素, 而 RGB 面板帧缓冲是原生小端 RGB565.
+    // 先把整屏交换高低字节写进独立中转缓冲, 再交给面板驱动整屏推屏 (驱动内部做 DMA 缓冲/同步),
+    // 绝不能直接改面板帧缓冲: CPU 与面板扫描同时访问同一块内存会撕裂/滚动/闪跳。
+    uint32_t* d32 = (uint32_t*)gFlushBuf;
+    const uint32_t* s32 = (const uint32_t*)src;
+    for (int i = 0; i < 800 * 480 / 2; ++i) {
+      uint32_t v = s32[i];
+      d32[i] = ((v & 0x00FF00FFUL) << 8) | ((v & 0xFF00FF00UL) >> 8);
+    }
+    uint32_t t1 = micros();
+    esp_lcd_panel_draw_bitmap(gPanel, 0, 0, 800, 480, gFlushBuf);
+    uint32_t t2 = micros();
+    gDbgSwapUs = t1 - t0;
+    gDbgPushUs = t2 - t1;
+  } else {
+    gDbgSwapUs = gDbgPushUs = 0;
+    esp_lcd_panel_draw_bitmap(gPanel, 0, 0, 800, 480, canvas.getBuffer());
+  }
+  gDbgFlushUs = micros() - t0;
 }
 
 static void touchPoll();   // 定义在后面 (GT911 轮询, 在 idleDelay 里也会调用)
@@ -2093,7 +2115,7 @@ static void handleSetup() {
 }
 
 // ============================ 系统信息 / 在线升级 (OTA) ============================
-static const char FW_VERSION[] = "2026.12.25.22";
+static const char FW_VERSION[] = "2026.12.25.23";
 #define OTA_REPO_OWNER "o364304975"
 #define OTA_REPO_NAME  "XY-GF"
 #define OTA_BRANCH     "main"

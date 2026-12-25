@@ -201,13 +201,13 @@ static uint8_t gOtaUiProg   = 0;       // 0~100
 static String  gOtaUiText   = "";      // 详细提示文字
 
 static bool uiBegin() {
-  // 画布直接包裹 RGB 面板帧缓冲 (原生小端 RGB565): 所有绘制直接落在 LCD 帧缓冲上,
-  // 省掉整屏字节序转换 + 推屏拷贝 (原先每次刷屏约 100ms), 触摸操作才能真正即时响应。
-  if (!gPanelFb) { Serial.println("[UI] panel fb not ready"); return false; }
-  canvas.setColorDepth(lgfx::color_depth_t::rgb565_nonswapped);
-  canvas.setBuffer(gPanelFb, UI_W, UI_H);
-  if (!canvas.getBuffer()) {
-    Serial.println("[UI] canvas wrap panel fb failed");
+  // 画布 = 独立的 PSRAM 离屏缓冲 (rgb565_2Byte); 画完由 flushCanvas() 转字节序写入中转缓冲后
+  // 再交给 RGB 面板。不要直接把画布包裹面板帧缓冲: 面板 DMA 在后台连续扫描,
+  // CPU 同时写同一块 PSRAM 会导致画面撕裂/滚动/闪跳。
+  canvas.setPsram(true);
+  canvas.setColorDepth(lgfx::color_depth_t::rgb565_2Byte);
+  if (!canvas.createSprite(UI_W, UI_H)) {
+    Serial.println("[UI] canvas alloc failed");
     return false;
   }
   gUiReady  = true;
