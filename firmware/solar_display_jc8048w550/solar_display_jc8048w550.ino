@@ -2049,18 +2049,18 @@ static void handleSetup() {
 }
 
 // ============================ 系统信息 / 在线升级 (OTA) ============================
-static const char FW_VERSION[] = "2026.12.25.4";
+static const char FW_VERSION[] = "2026.12.25.5";
 #define OTA_REPO_OWNER "o364304975"
 #define OTA_REPO_NAME  "XY-GF"
 #define OTA_BRANCH     "main"
 // 升级源镜像 (按顺序尝试): jsDelivr CDN -> ghproxy.net -> raw.githubusercontent.com
 #define OTA_MIRROR_COUNT 3
 static const char* const OTA_MIRROR_HOST[OTA_MIRROR_COUNT] = {
-  "cdn.jsdelivr.net", "ghproxy.net", "raw.githubusercontent.com"
+  "ghproxy.net", "cdn.jsdelivr.net", "raw.githubusercontent.com"
 };
 static String otaMirrorPath(uint8_t idx, const String& rel) {
-  if (idx == 0) return String("/gh/") + OTA_REPO_OWNER + "/" + OTA_REPO_NAME + "@" + OTA_BRANCH + "/" + rel;
-  if (idx == 1) return String("/https://raw.githubusercontent.com/") + OTA_REPO_OWNER + "/" + OTA_REPO_NAME + "/" + OTA_BRANCH + "/" + rel;
+  if (idx == 0) return String("/https://raw.githubusercontent.com/") + OTA_REPO_OWNER + "/" + OTA_REPO_NAME + "/" + OTA_BRANCH + "/" + rel;
+  if (idx == 1) return String("/gh/") + OTA_REPO_OWNER + "/" + OTA_REPO_NAME + "@" + OTA_BRANCH + "/" + rel;
   return String("/") + OTA_REPO_OWNER + "/" + OTA_REPO_NAME + "/" + OTA_BRANCH + "/" + rel;
 }
 #define OTA_VERSION_REL "firmware/version.json"
@@ -2241,7 +2241,9 @@ static void otaCheckAndUpdate(bool manual) {
     c.setHandshakeTimeout(8);
     code = 0;
     String e2;
-    String body = wxRawGet(c, OTA_MIRROR_HOST[i], otaMirrorPath(i, OTA_VERSION_REL), code, e2);
+    // 加时间戳参数绕开 CDN/代理缓存, 保证每次都能取到最新 version.json
+    String vpath = otaMirrorPath(i, OTA_VERSION_REL) + "?t=" + String(millis());
+    String body = wxRawGet(c, OTA_MIRROR_HOST[i], vpath, code, e2);
     if (body.length()) { startIdx = (int)i; err = body; break; }
     lastErr = e2;
     Serial.printf("[OTA] mirror %s check fail: %s\n", OTA_MIRROR_HOST[i], e2.c_str());
@@ -2276,7 +2278,8 @@ static void otaCheckAndUpdate(bool manual) {
     uint8_t i = (uint8_t)((startIdx + k) % OTA_MIRROR_COUNT);
     String e2;
     Serial.printf("[OTA] download try %s\n", OTA_MIRROR_HOST[i]);
-    if (otaDownload(OTA_MIRROR_HOST[i], otaMirrorPath(i, rf), e2)) { ok = true; break; }
+    String fpath = otaMirrorPath(i, rf) + "?v=" + rv;
+    if (otaDownload(OTA_MIRROR_HOST[i], fpath, e2)) { ok = true; break; }
     dlErr = e2;
     Serial.printf("[OTA] mirror %s download fail: %s\n", OTA_MIRROR_HOST[i], e2.c_str());
   }
