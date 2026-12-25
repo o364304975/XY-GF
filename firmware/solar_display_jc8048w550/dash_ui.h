@@ -142,6 +142,16 @@ static const char TXT_CAL_RUN[]     = "闰";
 static const char TXT_CAL_DAYSFX[]  = "天";
 static const char TXT_CAL_TODAY[]   = "今天";
 static const char TXT_CAL_LEFT[]    = "还有";
+
+// 升级进度遮罩文案 (OTA 检测/下载时叠加显示在屏幕中央)
+static const char TXT_OTA_TITLE[]   = "系统升级";
+static const char TXT_OTA_CHECK[]   = "正在检测更新";
+static const char TXT_OTA_DL[]      = "正在下载新固件";
+static const char TXT_OTA_OK[]      = "升级成功，即将重启";
+static const char TXT_OTA_LATEST[]  = "已是最新版本";
+static const char TXT_OTA_FAIL[]    = "升级失败";
+static const char TXT_OTA_WAIT[]    = "请稍候…";
+static const char TXT_OTA_HINT[]    = "升级期间请勿断电，完成后屏幕自动恢复";
 static const char* const TXT_LUNAR_MONTH[12] = {"正","二","三","四","五","六","七","八","九","十","冬","腊"};
 static const char* const TXT_LUNAR_DAY[31] = {
   "", "初一","初二","初三","初四","初五","初六","初七","初八","初九","初十",
@@ -183,6 +193,12 @@ static uint32_t gUiLastActMs = 0; // 最近一次触摸/切页时间 (其它界�
 static int      gCalYear  = 0;   // 万年历当前显示年月; 0 = 跟随今天 (可用「今天」按钮恢复)
 static int      gCalMonth = 0;
 static constexpr uint8_t UI_PAGES = 4;
+
+// ---- 升级进度遮罩 (由 loop 更新快照; 绘制时叠加在画面中央) ----
+static bool    gOtaUiActive = false;   // 是否正在显示升级遮罩
+static uint8_t gOtaUiState  = 0;       // OTA 状态 (1~6, 含义见 .ino gOtaState)
+static uint8_t gOtaUiProg   = 0;       // 0~100
+static String  gOtaUiText   = "";      // 详细提示文字
 
 static bool uiBegin() {
   canvas.setPsram(true);
@@ -483,17 +499,26 @@ static void uiTopBar(const char* overrideStat, uint16_t overrideCol) {
     if (total <= availW) { tf = TF[k]; break; }
   }
   int gap = (tf == UF30) ? 14 : ((tf == UF24) ? 10 : 8);
-  int total = 0;
-  for (int i = 0; i < n; ++i) total += uiTextW(tf, parts[i]) + (i ? gap : 0);
+  // 日期/星期靠左排列; 时间居中显示在「星期右缘」与「状态胶囊左缘」之间
   int x = 18;
-  if (total > availW) {            // 极窄时靠左裁掉多余部分
-    x = 14;
-  }
-  for (int i = 0; i < n; ++i) {
-    int wpart = uiTextW(tf, parts[i]);
-    if (x + wpart > px - 8) break;
-    uiText(tf, cols[i], parts[i], x, 26, UA_LEFT, UV_MID);
-    x += wpart + gap;
+  int lastW = uiTextW(tf, parts[n - 1]);
+  if (n > 1) {
+    for (int i = 0; i < n - 1; ++i) {
+      int wpart = uiTextW(tf, parts[i]);
+      if (x + wpart > px - 8) break;
+      uiText(tf, cols[i], parts[i], x, 26, UA_LEFT, UV_MID);
+      x += wpart + gap;
+    }
+    int back = x - gap;               // 星期右缘
+    int rightLim = px - 6;            // 状态胶囊左缘 (留 6px 间距)
+    int cx = (back + rightLim) / 2;   // 时间居中位置
+    if (cx - lastW / 2 >= back + gap / 2 && cx + lastW / 2 <= rightLim) {
+      uiText(tf, cols[n - 1], parts[n - 1], cx, 26, UA_CENTER, UV_MID);
+    } else if (x + lastW <= px - 8) {
+      uiText(tf, cols[n - 1], parts[n - 1], x, 26, UA_LEFT, UV_MID);
+    }
+  } else {
+    if (x + lastW <= px - 8) uiText(tf, cols[0], parts[0], x, 26, UA_LEFT, UV_MID);
   }
   canvas.fillRect(0, 52, UI_W, 1, U_LINE);
 }
@@ -1004,10 +1029,19 @@ static String uiLunarCellText(int y, int m, int d) {
 // 万年历布局常量 (绘制与触摸命中共用)
 static constexpr int CAL_X = 10, CAL_Y = 60, CAL_W = 502, CAL_H = 372;
 static constexpr int CAL_BTN_Y = CAL_Y + 13, CAL_BTN_H = 34;
-static constexpr int CAL_NEXT_X  = CAL_X + CAL_W - 16 - 34;          // 下一月箭头 (34x34)
-static constexpr int CAL_PREV_X  = CAL_NEXT_X - 6 - 34;              // 上一月箭头
-static constexpr int CAL_TODAY_X = CAL_PREV_X - 8 - 58;              // 「今天」按钮 (58x34)
-static constexpr int CAL_TODAY_W = 58, CAL_ARROW_W = 34;
+static constexpr int CAL_BTN_GAP = 12;                               // 按钮间距 (加大防误触)
+// 三个按钮 [‹] [今天] [›] 等宽, 在标题右侧剩余区域均分 (绘制与点击命中共用)
+// 起点 = 最宽标题 ("2060年12月") 右缘 + 16, 终点 = 面板右缘 - 16; 宽度固定, 不随月份跳动
+static void uiCalBtnRects(int xs[3], int ws[3]) {
+  int tw = uiTextW(UF30, "2060年12月");
+  int x0 = CAL_X + 18 + tw + 16;
+  int x1 = CAL_X + CAL_W - 16;
+  int bw = (x1 - x0 - 2 * CAL_BTN_GAP) / 3;
+  xs[0] = x0;                                  // ‹ 上一月
+  xs[1] = x0 + bw + CAL_BTN_GAP;               // 今天
+  xs[2] = x0 + 2 * (bw + CAL_BTN_GAP);         // › 下一月
+  ws[0] = ws[1] = ws[2] = bw;
+}
 
 static void uiDrawCalendarPage() {
   time_t now = time(nullptr);
@@ -1027,24 +1061,27 @@ static void uiDrawCalendarPage() {
   String title = String(Y) + TXT_CAL_YEAR + String(M) + TXT_CAL_MONTH;
   uiText(UF30, U_TEXT, title, x + 18, y + 30, UA_LEFT, UV_MID);
 
-  // 今天的农历 (显示在标题与按钮之间)
-  String lunar = uiLunarToday(todayY, todayM, todayD);
-  if (lunar.length()) {
-    uiText(UF20, U_MUT, String(TXT_CAL_LUNAR) + " " + lunar, CAL_TODAY_X - 10, y + 31, UA_RIGHT, UV_MID);
+  // 月份切换按钮: [‹] [今天] [›] 等宽均分在标题右侧, 间距加大防止误点
+  int bxs[3], bws[3];
+  uiCalBtnRects(bxs, bws);
+  // ‹ 上一月
+  canvas.fillRoundRect(bxs[0], CAL_BTN_Y, bws[0], CAL_BTN_H, 8, U_IN);
+  canvas.drawRoundRect(bxs[0], CAL_BTN_Y, bws[0], CAL_BTN_H, 8, U_LINE);
+  {
+    int cxb = bxs[0] + bws[0] / 2, cyb = CAL_BTN_Y + CAL_BTN_H / 2;
+    canvas.fillTriangle(cxb + 4, CAL_BTN_Y + 9, cxb + 4, CAL_BTN_Y + CAL_BTN_H - 9, cxb - 4, cyb, U_TEXT);
   }
-
-  // 月份切换按钮: [今天] [‹] [›]
-  canvas.fillRoundRect(CAL_TODAY_X, CAL_BTN_Y, CAL_TODAY_W, CAL_BTN_H, 8, isCurMonth ? U_IN : U_CARD);
-  canvas.drawRoundRect(CAL_TODAY_X, CAL_BTN_Y, CAL_TODAY_W, CAL_BTN_H, 8, isCurMonth ? U_LINE : U_ACC);
-  uiText(UF20, isCurMonth ? U_MUT : U_ACC, TXT_CAL_TODAY, CAL_TODAY_X + CAL_TODAY_W / 2, CAL_BTN_Y + CAL_BTN_H / 2, UA_CENTER, UV_MID);
-  canvas.fillRoundRect(CAL_PREV_X, CAL_BTN_Y, CAL_ARROW_W, CAL_BTN_H, 8, U_IN);
-  canvas.drawRoundRect(CAL_PREV_X, CAL_BTN_Y, CAL_ARROW_W, CAL_BTN_H, 8, U_LINE);
-  canvas.fillTriangle(CAL_PREV_X + 20, CAL_BTN_Y + 8, CAL_PREV_X + 20, CAL_BTN_Y + CAL_BTN_H - 8,
-                      CAL_PREV_X + 12, CAL_BTN_Y + CAL_BTN_H / 2, U_TEXT);
-  canvas.fillRoundRect(CAL_NEXT_X, CAL_BTN_Y, CAL_ARROW_W, CAL_BTN_H, 8, U_IN);
-  canvas.drawRoundRect(CAL_NEXT_X, CAL_BTN_Y, CAL_ARROW_W, CAL_BTN_H, 8, U_LINE);
-  canvas.fillTriangle(CAL_NEXT_X + 14, CAL_BTN_Y + 8, CAL_NEXT_X + 14, CAL_BTN_Y + CAL_BTN_H - 8,
-                      CAL_NEXT_X + 22, CAL_BTN_Y + CAL_BTN_H / 2, U_TEXT);
+  // 今天
+  canvas.fillRoundRect(bxs[1], CAL_BTN_Y, bws[1], CAL_BTN_H, 8, isCurMonth ? U_IN : U_CARD);
+  canvas.drawRoundRect(bxs[1], CAL_BTN_Y, bws[1], CAL_BTN_H, 8, isCurMonth ? U_LINE : U_ACC);
+  uiText(UF20, isCurMonth ? U_MUT : U_ACC, TXT_CAL_TODAY, bxs[1] + bws[1] / 2, CAL_BTN_Y + CAL_BTN_H / 2, UA_CENTER, UV_MID);
+  // › 下一月
+  canvas.fillRoundRect(bxs[2], CAL_BTN_Y, bws[2], CAL_BTN_H, 8, U_IN);
+  canvas.drawRoundRect(bxs[2], CAL_BTN_Y, bws[2], CAL_BTN_H, 8, U_LINE);
+  {
+    int cxb = bxs[2] + bws[2] / 2, cyb = CAL_BTN_Y + CAL_BTN_H / 2;
+    canvas.fillTriangle(cxb - 4, CAL_BTN_Y + 9, cxb - 4, CAL_BTN_Y + CAL_BTN_H - 9, cxb + 4, cyb, U_TEXT);
+  }
 
   canvas.fillRect(x + 16, y + 58, w - 32, 1, U_LINE);
 
@@ -1163,6 +1200,46 @@ static int uiPageDotAt(int x) {
   return -1;
 }
 
+// ============================ 升级进度遮罩 ============================
+// 在画面中央叠加升级卡片 (状态标题 + 详细提示 + 进度条 + 百分比), 底层看板保持不变
+static void uiDrawOtaOverlay() {
+  const int bw = 600, bh = 248;
+  int x = (UI_W - bw) / 2, y = (UI_H - bh) / 2;
+  uint8_t st = gOtaUiState;
+  uint16_t acc = (st == 5) ? U_ERR : U_ACC;
+  canvas.fillRoundRect(x, y, bw, bh, 18, U_CARD);
+  canvas.drawRoundRect(x, y, bw, bh, 18, acc);
+  // 状态标题
+  const char* title = TXT_OTA_TITLE;
+  if (st == 2)      title = TXT_OTA_CHECK;
+  else if (st == 3) title = TXT_OTA_DL;
+  else if (st == 4) title = TXT_OTA_OK;
+  else if (st == 5) title = TXT_OTA_FAIL;
+  else if (st == 6) title = TXT_OTA_LATEST;
+  uiText(UF30, acc, title, UI_W / 2, y + 42, UA_CENTER, UV_MID);
+  // 详细提示 (可能较长: 自动缩放 + 省略)
+  if (gOtaUiText.length()) {
+    UiFontId mf = uiFitFont(gOtaUiText, bw - 64, 26, FIT_30_20, 3);
+    String mt = uiEllipsizeW(mf, gOtaUiText, bw - 56);
+    uiText(mf, U_TEXT, mt, UI_W / 2, y + 90, UA_CENTER, UV_MID);
+  }
+  if (st == 3 || st == 4 || st == 5) {
+    // 进度条 + 右侧百分比
+    int px = x + 46, py = y + 128, ph = 28;
+    int pw = bw - 46 - 46 - 92;
+    int fill = (int)((long)pw * (int)gOtaUiProg / 100);
+    canvas.fillRoundRect(px, py, pw, ph, 14, U_IN);
+    canvas.drawRoundRect(px, py, pw, ph, 14, U_LINE);
+    if (fill > 6) canvas.fillRoundRect(px, py, fill, ph, 14, acc);
+    char pb[16]; snprintf(pb, sizeof(pb), "%u%%", (unsigned)gOtaUiProg);
+    uiText(UF30, U_TEXT, pb, x + bw - 46, py + ph / 2, UA_RIGHT, UV_MID);
+  } else {
+    uiText(UF20, U_MUT, TXT_OTA_WAIT, UI_W / 2, y + 142, UA_CENTER, UV_MID);
+  }
+  // 底部提示
+  uiText(UF16, U_MUT, TXT_OTA_HINT, UI_W / 2, y + bh - 26, UA_CENTER, UV_MID);
+}
+
 // ============================ 整屏渲染 ============================
 static void uiRender() {
   if (!gUiReady || !gPanel) return;
@@ -1179,6 +1256,7 @@ static void uiRender() {
   else if (gUiPage == 2) uiDrawWeatherPage();
   else                   uiDrawCalendarPage();
   uiDrawFooter();
+  if (gOtaUiActive) uiDrawOtaOverlay();     // 升级中: 叠加进度卡片
   if (gDataMux) xSemaphoreGive(gDataMux);
   flushCanvas();
 }
@@ -1187,7 +1265,7 @@ static void uiRender() {
 static void uiClockTick() {
   static int lastMin = -1;
   static uint32_t lastChkMs = 0;
-  if (!gUiReady || gUiScreen != UI_SCR_DASH) return;
+  if (!gUiReady || gUiScreen != UI_SCR_DASH || gOtaUiActive) return;
   uint32_t nowMs = millis();
   if (nowMs - lastChkMs < 500) return;      // 500ms 轮询一次即可
   lastChkMs = nowMs;
@@ -1208,7 +1286,7 @@ static void uiClockTick() {
 static inline void uiMarkActivity() { gUiLastActMs = millis(); }
 
 static void uiSetPage(uint8_t p) {
-  if (gUiScreen != UI_SCR_DASH) return;
+  if (gUiScreen != UI_SCR_DASH || gOtaUiActive) return;   // 升级中不切页
   if (p >= UI_PAGES) p = UI_PAGES - 1;
   uiMarkActivity();
   if (p == gUiPage) return;
@@ -1247,18 +1325,20 @@ static bool uiCalTap(int px, int py) {
   if (gUiScreen != UI_SCR_DASH || gUiPage != 3) return false;
   uiMarkActivity();
   if (py < CAL_BTN_Y || py > CAL_BTN_Y + CAL_BTN_H) return false;
-  if (px >= CAL_TODAY_X && px <= CAL_TODAY_X + CAL_TODAY_W) {
+  int bxs[3], bws[3];
+  uiCalBtnRects(bxs, bws);
+  if (px >= bxs[0] && px <= bxs[0] + bws[0]) {
+    Serial.println("[TP] calendar -> prev month");
+    uiCalShiftMonth(-1);
+    return true;
+  }
+  if (px >= bxs[1] && px <= bxs[1] + bws[1]) {
     gCalYear = 0; gCalMonth = 0;     // 0 = 跟随今天 (返回当月)
     Serial.println("[TP] calendar -> today");
     uiRender();
     return true;
   }
-  if (px >= CAL_PREV_X && px <= CAL_PREV_X + CAL_ARROW_W) {
-    Serial.println("[TP] calendar -> prev month");
-    uiCalShiftMonth(-1);
-    return true;
-  }
-  if (px >= CAL_NEXT_X && px <= CAL_NEXT_X + CAL_ARROW_W) {
+  if (px >= bxs[2] && px <= bxs[2] + bws[2]) {
     Serial.println("[TP] calendar -> next month");
     uiCalShiftMonth(1);
     return true;

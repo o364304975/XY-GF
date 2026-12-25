@@ -2094,7 +2094,7 @@ static void handleSetup() {
 }
 
 // ============================ 系统信息 / 在线升级 (OTA) ============================
-static const char FW_VERSION[] = "2026.12.25.15";
+static const char FW_VERSION[] = "2026.12.25.16";
 #define OTA_REPO_OWNER "o364304975"
 #define OTA_REPO_NAME  "XY-GF"
 #define OTA_BRANCH     "main"
@@ -2796,7 +2796,44 @@ void loop() {
       }
     }
   }
-  // 顶栏时间每秒刷新 (秒数变化时只重绘顶栏)
+  // ---- 升级进度同步到显示屏: 网页手动检测 / 检测到新版本 / 下载写入 / 结果 都叠加显示在屏幕中央 ----
+  {
+    static uint8_t  lastSt = 255, lastPg = 255;
+    static bool     surfacing = false;      // 本轮升级是否需要在屏幕上展示
+    static uint32_t endMs = 0;              // 结果提示 (失败/已是最新) 的结束时刻
+    uint8_t st = gOtaState, pg = gOtaProgress;
+    if (st == 1) surfacing = true;              // 网页端手动「检查更新」
+    if (st == 3 || st == 4) surfacing = true;   // 检测到新版本 / 写入成功: 必须显示
+    String msg;
+    if (gOtaMux) xSemaphoreTake(gOtaMux, portMAX_DELAY);
+    msg = gOtaMsg;
+    if (gOtaMux) xSemaphoreGive(gOtaMux);
+    uint32_t tnow = millis();
+    bool busy   = (st == 1 || st == 2 || st == 3 || st == 4);
+    bool result = (st == 5 || st == 6);
+    if (result && lastSt != st) endMs = tnow + 5000UL;   // 结果提示显示 5 秒
+    bool show = false;
+    if (surfacing && busy) show = true;
+    else if (surfacing && result && (int32_t)(endMs - tnow) > 0) show = true;
+    else if (surfacing) surfacing = false;               // 结果已显示完 -> 收起遮罩
+    if (show) {
+      if (!gOtaUiActive || st != lastSt || pg != lastPg || msg != gOtaUiText) {
+        gOtaUiActive = true;
+        gOtaUiState  = st;
+        gOtaUiProg   = (st == 4) ? 100 : ((st == 3) ? pg : 0);
+        gOtaUiText   = msg;
+        if (st != lastSt || pg == 0 || (pg % 10) == 0)
+          Serial.printf("[OTA-UI] st=%u pg=%u %s\n", (unsigned)st, (unsigned)pg, msg.c_str());
+        if (gUiScreen == UI_SCR_DASH) uiRender();
+      }
+    } else if (gOtaUiActive) {
+      gOtaUiActive = false;
+      if (gUiScreen == UI_SCR_DASH) uiRender();
+    }
+    lastSt = st; lastPg = pg;
+  }
+
+  // 顶栏时间每分钟刷新 (分钟变化时只重绘顶栏)
   if (gUiScreen == UI_SCR_DASH) uiClockTick();
 
   delay(1);
