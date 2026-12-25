@@ -1217,8 +1217,8 @@ static void uiDrawOtaOverlay() {
   else if (st == 5) title = TXT_OTA_FAIL;
   else if (st == 6) title = TXT_OTA_LATEST;
   uiText(UF30, acc, title, UI_W / 2, y + 42, UA_CENTER, UV_MID);
-  // 详细提示 (可能较长: 自动缩放 + 省略; 与标题重复时省略)
-  if (gOtaUiText.length() && !gOtaUiText.startsWith(title)) {
+  // 详细提示 (可能较长: 自动缩放 + 省略; 仅在"正在检测更新"时与标题重复则省略)
+  if (gOtaUiText.length() && !(st == 2 && gOtaUiText.startsWith(title))) {
     UiFontId mf = uiFitFont(gOtaUiText, bw - 64, 26, FIT_30_20, 3);
     String mt = uiEllipsizeW(mf, gOtaUiText, bw - 56);
     uiText(mf, U_TEXT, mt, UI_W / 2, y + 90, UA_CENTER, UV_MID);
@@ -1233,7 +1233,7 @@ static void uiDrawOtaOverlay() {
     if (fill > 6) canvas.fillRoundRect(px, py, fill, ph, 14, acc);
     char pb[16]; snprintf(pb, sizeof(pb), "%u%%", (unsigned)gOtaUiProg);
     uiText(UF30, U_TEXT, pb, x + bw - 46, py + ph / 2, UA_RIGHT, UV_MID);
-  } else {
+  } else if (st == 1 || st == 2) {
     uiText(UF20, U_MUT, TXT_OTA_WAIT, UI_W / 2, y + 142, UA_CENTER, UV_MID);
   }
   // 底部提示

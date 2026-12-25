@@ -2094,7 +2094,7 @@ static void handleSetup() {
 }
 
 // ============================ 系统信息 / 在线升级 (OTA) ============================
-static const char FW_VERSION[] = "2026.12.25.18";
+static const char FW_VERSION[] = "2026.12.25.19";
 #define OTA_REPO_OWNER "o364304975"
 #define OTA_REPO_NAME  "XY-GF"
 #define OTA_BRANCH     "main"
@@ -2317,7 +2317,7 @@ static void otaCheckAndUpdate(bool manual) {
   if (gOtaMux) xSemaphoreGive(gOtaMux);
   if (rf.startsWith("/")) rf = rf.substring(1);
   if (!otaVerNewer(rv, FW_VERSION)) {
-    otaSet(6, 100, String("已是最新版本 ") + FW_VERSION);
+    otaSet(6, 100, String("当前版本 ") + FW_VERSION);
     Serial.printf("[OTA] up to date: current=%s remote=%s\n", FW_VERSION, rv.c_str());
     return;
   }
