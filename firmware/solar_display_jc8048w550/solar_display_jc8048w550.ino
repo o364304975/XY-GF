@@ -452,7 +452,8 @@ static bool apiFetch(WiFiClientSecure& client, const String& key, const String& 
   HTTPClient https;
   https.setConnectTimeout(6000);
   https.setTimeout(10000);
-  client.stop();   // 强制新建连接: 复用已被对端关闭的旧连接会得到 connection refused
+  // 复用同一条 TLS 连接 (HTTP keep-alive): 每次请求都重新握手会频繁申请/释放 ~40KB 内部内存,
+  // 几个回合后内存碎片化导致 esp-aes/握手失败 (connection refused)。只有出错时才断开重建。
   String url = String("https://") + base + "/open/devices/" + deviceId + "/data";
   if (!https.begin(client, url)) { err = "HTTPClient 初始化失败"; return false; }
   https.addHeader("X-API-Key", key);
@@ -462,6 +463,7 @@ static bool apiFetch(WiFiClientSecure& client, const String& key, const String& 
   if (code <= 0) {
     err = String("连接失败: ") + HTTPClient::errorToString(code);
     https.end();
+    client.stop();               // 对端已关闭/握手失败: 断开, 下次请求 (或重试) 重新握手
     return false;
   }
   payload = https.getString();
@@ -2051,7 +2053,7 @@ static void handleSetup() {
 }
 
 // ============================ 系统信息 / 在线升级 (OTA) ============================
-static const char FW_VERSION[] = "2026.12.25.13";
+static const char FW_VERSION[] = "2026.12.25.14";
 #define OTA_REPO_OWNER "o364304975"
 #define OTA_REPO_NAME  "XY-GF"
 #define OTA_BRANCH     "main"
