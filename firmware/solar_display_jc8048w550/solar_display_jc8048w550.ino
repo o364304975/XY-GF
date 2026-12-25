@@ -256,8 +256,7 @@ struct WeatherData {
 static constexpr int32_t DATA_STALE_SEC = 180;
 
 static Config     cfg;
-static DeviceData devData[MAX_DEVICES];
-static DeviceData devView[MAX_DEVICES];      // 给屏幕绘制用的副本 (由 gDataMux 保护)
+static DeviceData devData[MAX_DEVICES];      // 设备数据 (由 gDataMux 保护; 屏幕绘制也直接读取, 省掉整份拷贝占用的 ~50KB 内部内存)
 static WeatherData wxView;
 static SemaphoreHandle_t gDataMux = nullptr; // 数据互斥锁 (屏幕渲染/网页读取/轮询写入)
 static SemaphoreHandle_t gCfgMux  = nullptr; // 配置互斥锁 (网页保存配置 与 后台网络任务读取 之间)
@@ -565,7 +564,7 @@ static bool pollDevice(WiFiClientSecure& client, uint8_t i, const String& apiKey
   if (ok) ok = parsePayload(payload, fields, err, dataTs);
   if (payload.length() > 1200) payload = payload.substring(0, 1200) + "\n...(截断)";
 
-  // 写回数据 (持锁, 同时同步给屏幕绘制用的 devView 副本)
+  // 写回数据 (持锁)
   if (gDataMux) xSemaphoreTake(gDataMux, portMAX_DELAY);
   d.raw = payload;
   if (ok) {
@@ -582,7 +581,6 @@ static bool pollDevice(WiFiClientSecure& client, uint8_t i, const String& apiKey
     if (d.fields.empty()) d.ok = false;
     updateStale(d);
   }
-  devView[i] = d;
   uint32_t nFields = (uint32_t)d.fields.size();
   int32_t  dAge = d.dataAge;
   bool     dStale = d.stale;
@@ -645,7 +643,6 @@ static uint8_t pollAll() {
     if (!ids[i].length()) continue;
     totalCount++;
     updateStale(devData[i]);
-    devView[i] = devData[i];
     if (devData[i].ok && !devData[i].stale) liveCount++;
   }
   if (gDataMux) xSemaphoreGive(gDataMux);
@@ -2046,6 +2043,50 @@ static void handleReboot() {
   gRebootAt = millis() + 600;
 }
 
+// 网络诊断: 依次检查 DNS / TCP 443 / TLS 握手, 定位轮询失败原因
+static void handleNetTest() {
+  JsonDocument doc;
+  const char* host = BASE_CN;
+  IPAddress ip;
+  bool dnsOk = WiFi.hostByName(host, ip);
+  doc["host"] = host;
+  doc["dns_ok"] = dnsOk;
+  if (dnsOk) doc["ip"] = ip.toString();
+  doc["heap_before"] = ESP.getFreeHeap();
+  WiFiClient plain;
+  plain.setTimeout(5000);
+  bool tcpOk = dnsOk && plain.connect(ip, 443);
+  doc["tcp443"] = tcpOk;
+  if (tcpOk) plain.stop();
+  doc["heap_after_tcp"] = ESP.getFreeHeap();
+  WiFiClientSecure tls;
+  tls.setCACert(CA_BUNDLE);
+  tls.setHandshakeTimeout(10);
+  tls.setTimeout(8000);
+  bool tlsOk = tls.connect(host, 443);
+  doc["tls_ok"] = tlsOk;
+  char eb[128] = {0};
+  tls.lastError(eb, sizeof(eb));
+  doc["tls_err"] = eb;
+  if (tlsOk) tls.stop();
+  tls.stop();
+  doc["heap_after_tls"] = ESP.getFreeHeap();
+  WiFiClientSecure tls2;
+  tls2.setInsecure();
+  tls2.setHandshakeTimeout(10);
+  tls2.setTimeout(8000);
+  bool tls2Ok = tls2.connect(host, 443);
+  doc["tls_insecure_ok"] = tls2Ok;
+  char eb2[128] = {0};
+  tls2.lastError(eb2, sizeof(eb2));
+  doc["tls_insecure_err"] = eb2;
+  tls2.stop();
+  doc["heap_after_tls2"] = ESP.getFreeHeap();
+  doc["min_heap"] = ESP.getMinFreeHeap();
+  doc["uptime"] = millis() / 1000;
+  sendJson(200, doc);
+}
+
 static void handleSetup() {
   setForceAp(true);
   sendResult(200, true, "");
@@ -2053,7 +2094,7 @@ static void handleSetup() {
 }
 
 // ============================ 系统信息 / 在线升级 (OTA) ============================
-static const char FW_VERSION[] = "2026.12.25.14";
+static const char FW_VERSION[] = "2026.12.25.15";
 #define OTA_REPO_OWNER "o364304975"
 #define OTA_REPO_NAME  "XY-GF"
 #define OTA_BRANCH     "main"
@@ -2506,6 +2547,7 @@ static void setupWebRoutes() {
   server.on("/api/devices", HTTP_POST, handleDevices);
   server.on("/api/probe",  HTTP_POST, handleProbe);
   server.on("/api/reboot", HTTP_POST, handleReboot);
+  server.on("/api/nettest", HTTP_GET, handleNetTest);
   server.on("/api/setup",  HTTP_POST, handleSetup);
   server.on("/api/uicfg",  HTTP_POST, handleUiCfg);
   server.on("/api/sysinfo", HTTP_GET, handleSysInfo);

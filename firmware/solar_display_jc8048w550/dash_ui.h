@@ -270,7 +270,7 @@ static void uiClassify(int& invIdx, int& meterIdx, int* batIdx, int& batN) {
   invIdx = meterIdx = -1;
   batN = 0;
   for (uint8_t i = 0; i < cfg.devCount && i < MAX_DEVICES; ++i) {
-    UiKind k = uiDevKind(devView[i]);
+    UiKind k = uiDevKind(devData[i]);
     if (k == UK_NONE) k = (i == 0) ? UK_INV : ((i == 1) ? UK_METER : UK_BAT);
     if (k == UK_INV && invIdx < 0) invIdx = i;
     else if (k == UK_METER && meterIdx < 0) meterIdx = i;
@@ -441,7 +441,7 @@ static void uiTopBar(const char* overrideStat, uint16_t overrideCol) {
   } else {
     int liveN = 0;
     for (uint8_t i = 0; i < cfg.devCount; ++i)
-      if (devView[i].ok && !devView[i].stale) liveN++;
+      if (devData[i].ok && !devData[i].stale) liveN++;
     if (liveN > 0) {
       s = String(TXT_UI_ONLINE) + " " + String(liveN) + "/" + String(cfg.devCount) + " " + TXT_UI_TAI;
       col = U_OK;
@@ -506,7 +506,7 @@ static void uiDrawInvPanel(int x, int y, int w, int h, int idx) {
     uiHintBox(x, y + 46, w, h - 58, TXT_UI_NO_INV);
     return;
   }
-  const DeviceData& d = devView[idx];
+  const DeviceData& d = devData[idx];
   bool live = d.ok && !d.stale;
   uiPanelFrame(x, y, w, h, live);
   String st; uint16_t stc;
@@ -585,7 +585,7 @@ static void uiDrawMeterPanel(int x, int y, int w, int h, int idx) {
     uiHintBox(x, y + 46, w, h - 58, TXT_UI_NO_METER);
     return;
   }
-  const DeviceData& d = devView[idx];
+  const DeviceData& d = devData[idx];
   bool live = d.ok && !d.stale;
   uiPanelFrame(x, y, w, h, live);
   String st; uint16_t stc;
@@ -616,7 +616,7 @@ static void uiDrawOverviewPage() {
 
 // ============================ 第 1 页: 电池组 ============================
 static void uiDrawBatPanel(int x, int y, int w, int h, int idx, int batNo, bool compact) {
-  const DeviceData& d = devView[idx];
+  const DeviceData& d = devData[idx];
   bool live = d.ok && !d.stale;
   uiPanelFrame(x, y, w, h, live);
   String st; uint16_t stc;
@@ -1171,7 +1171,7 @@ static void uiRender() {
   if (gUiScreen == UI_SCR_IP)      { return; }
   gUiScreen = UI_SCR_DASH;
   if (gDataMux) xSemaphoreTake(gDataMux, portMAX_DELAY);
-  for (uint8_t i = 0; i < cfg.devCount && i < MAX_DEVICES; ++i) updateStale(devView[i]);
+  for (uint8_t i = 0; i < cfg.devCount && i < MAX_DEVICES; ++i) updateStale(devData[i]);
   canvas.fillSprite(U_BG);
   uiTopBar(nullptr, 0);
   if (gUiPage == 0)      uiDrawOverviewPage();
