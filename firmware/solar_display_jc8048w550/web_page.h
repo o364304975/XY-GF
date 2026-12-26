@@ -121,7 +121,8 @@ code{font-family:ui-monospace,Consolas,monospace;color:var(--acc);font-size:12px
 /* ---------- 看板页 (逆变一体机 + 电表 + 4 组电池) ---------- */
 .dash-top{display:grid;grid-template-columns:minmax(0,1fr) 186px;gap:12px;margin-bottom:12px}
 .dpanel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;min-width:0}
-.phead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.phead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;position:relative}
+.pmid{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:14px;font-weight:700;color:var(--acc);white-space:nowrap;font-variant-numeric:tabular-nums;letter-spacing:.2px;pointer-events:none}
 .ptitle{font-size:17px;font-weight:700;color:#60a5fa;letter-spacing:.5px}
 .pstat{font-size:13px;font-weight:700;white-space:nowrap}
 .pstat.ok{color:var(--ok)}.pstat.off{color:var(--err)}.pstat.wait{color:var(--warn)}
@@ -638,7 +639,22 @@ function pctCls(n){
   if(n<=60)return 'c-yellow';
   return 'c-green';
 }
-function dashHead(title,d){var st=dashStat(d);return '<div class="phead"><span class="ptitle">'+esc(title)+'</span><span class="pstat '+st.c+'">'+esc(st.t)+'</span></div>'}
+function dashHead(title,d,mid){var st=dashStat(d);return '<div class="phead"><span class="ptitle">'+esc(title)+'</span>'+(mid?'<span class="pmid">'+esc(mid)+'</span>':'')+'<span class="pstat '+st.c+'">'+esc(st.t)+'</span></div>'}
+/* 电池温度: 取各单体温度 (BMS 温度探头) 最低/最高, 四舍五入到整数, 格式 温度:1℃→5℃ */
+function batTempStr(m){
+  var lo=null,hi=null;
+  for(var k in m){
+    if(!Object.prototype.hasOwnProperty.call(m,k))continue;
+    if(/^(单体温度|电芯温度|celltemp)/i.test(k)){
+      var s=trim(m[k]);if(s==='')continue;
+      var n=Number(s);if(isNaN(n))continue;
+      if(lo===null||n<lo)lo=n;
+      if(hi===null||n>hi)hi=n;
+    }
+  }
+  if(lo===null)return '温度:--';
+  return '温度:'+Math.round(lo)+'℃→'+Math.round(hi)+'℃';
+}
 function devKind(d){
   var m=fmap(d);
   if(m['光伏功率']!==undefined||m['逆变器温度']!==undefined||m['逆变器型号']!==undefined||m['pvPower']!==undefined)return 'inv';
@@ -695,7 +711,7 @@ function batHtml(d,idx){
   var m=fmap(d),ok=isLive(d);
   var title=d.name?d.name:('电池'+idx);
   function v(fn,n){return ok?fn(n):'-'}
-  var h='<div class="dpanel'+(ok?'':' off')+'">'+dashHead(title,d)+'<div class="pbody"><div class="batl">';
+  var h='<div class="dpanel'+(ok?'':' off')+'">'+dashHead(title,d,batTempStr(m))+'<div class="pbody"><div class="batl">';
   h+=dashCell('电池电压',v(uV,pnum(m,['电池电压','batteryVoltage'])));
   h+=dashCell('电池功率',v(uW,pnum(m,['电池功率','batteryPower'])));
   var soc=pnum(m,['电池电量','soc']);

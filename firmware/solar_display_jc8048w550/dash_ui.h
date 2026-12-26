@@ -210,6 +210,7 @@ static const char TXT_UI_K_TODAYUSE[] = "今日用电量";
 static const char TXT_UI_K_ENERGY[]   = "电量";
 static const char TXT_UI_K_SOC[]      = "电池电量";
 static const char TXT_UI_K_CELL1[]    = "单体电压 1";
+static const char TXT_UI_K_BATTEMP[]  = "温度";
 
 // ============================ 界面状态 ============================
 enum UiScreen : uint8_t { UI_SCR_NONE = 0, UI_SCR_SETUP, UI_SCR_CONNECT, UI_SCR_IP, UI_SCR_DASH };
@@ -699,6 +700,27 @@ static void uiDrawOverviewPage() {
 }
 
 // ============================ 第 1 页: 电池组 ============================
+// 电池温度: 取全部单体温度 (BMS 各温度探头) 的最低/最高值, 四舍五入到整数
+static bool uiBatTempRange(const DeviceData& d, int& tmin, int& tmax) {
+  bool has = false;
+  double lo = 0, hi = 0;
+  for (const auto& kv : d.fields) {
+    const String& k = kv.k;
+    bool isCell = k.startsWith("单体温度") || k.startsWith("电芯温度") ||
+                  k.startsWith("cellTemp") || k.startsWith("celltemp");
+    if (!isCell || !kv.v.length()) continue;
+    char* endp = nullptr;
+    double v = strtod(kv.v.c_str(), &endp);
+    if (endp == kv.v.c_str()) continue;
+    if (!has) { lo = hi = v; has = true; }
+    else { if (v < lo) lo = v; if (v > hi) hi = v; }
+  }
+  if (!has) return false;
+  tmin = (int)lroundf((float)lo);
+  tmax = (int)lroundf((float)hi);
+  return true;
+}
+
 static void uiDrawBatPanel(int x, int y, int w, int h, int idx, int batNo, bool compact) {
   const DeviceData& d = devData[idx];
   bool live = d.ok && !d.stale;
@@ -706,7 +728,25 @@ static void uiDrawBatPanel(int x, int y, int w, int h, int idx, int batNo, bool 
   String st; uint16_t stc;
   uiDevStat(d, st, stc);
   String title = cfg.devName[idx].length() ? cfg.devName[idx] : (String(TXT_UI_BAT) + String(batNo));
-  uiPanelHeader(x, y, w, title, st, stc);
+
+  // 标题栏: 左 名称 / 中 电池温度 (最低℃→最高℃) / 右 在线状态 (中间温度让位, 左右按可用宽度自动降号/省略)
+  int tlo = 0, thi = 0;
+  bool hasT = uiBatTempRange(d, tlo, thi);
+  String temp = String(TXT_UI_K_BATTEMP) + ":";
+  if (hasT) temp += String(tlo) + "℃→" + String(thi) + "℃";
+  else      temp += "--";
+  UiFontId tf = UF20;
+  int tw = uiTextW(tf, temp);
+  int side = w / 2 - 8 - tw / 2 - 16;
+  if (side < 56) { tf = UF16; tw = uiTextW(tf, temp); side = w / 2 - 8 - tw / 2 - 16; }
+  if (side < 40) side = 40;
+  UiFontId titleF = (uiTextW(UF24, title) <= side) ? UF24 : UF20;
+  String tt = uiEllipsizeW(titleF, title, side);
+  UiFontId statF = (uiTextW(UF20, st) <= side) ? UF20 : UF16;
+  String stt = uiEllipsizeW(statF, st, side);
+  uiText(titleF, U_TITLE, tt, x + 16, y + 25, UA_LEFT, UV_MID);
+  uiText(tf, (hasT && live) ? U_ACC : U_MUT, temp, x + w / 2, y + 25, UA_CENTER, UV_MID);
+  uiText(statF, stc, stt, x + w - 16, y + 25, UA_RIGHT, UV_MID);
 
   int bodyX = x + 14, bodyY = y + 48, bodyW = w - 28, bodyH = h - 48 - 10;
   double bv = 0, bp = 0, soc = 0;
