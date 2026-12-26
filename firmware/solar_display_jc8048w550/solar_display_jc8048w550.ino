@@ -53,6 +53,8 @@
 #include <esp_lcd_panel_ops.h>
 #include <esp_heap_caps.h>
 #include <vector>
+#include <new>
+#include <cstdlib>
 #include <time.h>
 #include <driver/i2s_std.h>
 
@@ -82,9 +84,92 @@ static constexpr int I2S_LRC  = 18;
 struct KV;
 struct DeviceData;
 
+// ============================ PSRAM 常驻小字符串 ============================
+// 设备字段 / 原始返回 / 预警正文这类"一直占着"的文本以前全在内部 RAM 堆里, 几百个小块把可用堆压到 ~60KB。
+// 这里把字符内容分配到 PSRAM (分配失败自动回退内部堆), 内部 RAM 里每个字符串只留 8 字节头。
+// 只实现业务里用到的 String 子集, 语义与 Arduino String 一致 (拷贝 = 深拷贝)。
+class PStr {
+public:
+  // PSRAM 分配 (失败回退内部堆); 也供 PsramAlloc / 其它常驻缓冲复用
+  static void* allocRaw(size_t n) {
+    void* p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!p) p = heap_caps_malloc(n, MALLOC_CAP_8BIT);
+    return p;
+  }
+private:
+  char*    p_   = nullptr;
+  uint16_t len_ = 0;
+  uint16_t cap_ = 0;
+  void assign(const char* s, size_t n) {
+    if (!s) { s = ""; n = 0; }
+    if (n > 65535) n = 65535;
+    if (n == 0) { if (p_) p_[0] = 0; len_ = 0; return; }   // 清空但保留已分配缓冲, 下次复用
+    if (cap_ < n + 1) {
+      char* np = (char*)PStr::allocRaw(n + 1);
+      if (!np) { len_ = 0; return; }
+      if (p_) heap_caps_free(p_);
+      p_ = np; cap_ = (uint16_t)(n + 1);
+    }
+    memcpy(p_, s, n);
+    p_[n] = 0;
+    len_ = (uint16_t)n;
+  }
+public:
+  PStr() {}
+  PStr(const char* s) { assign(s, s ? strlen(s) : 0); }
+  PStr(const String& s) { assign(s.c_str(), s.length()); }
+  PStr(const PStr& o) { assign(o.c_str(), o.len_); }
+  PStr(PStr&& o) noexcept : p_(o.p_), len_(o.len_), cap_(o.cap_) { o.p_ = nullptr; o.len_ = 0; o.cap_ = 0; }
+  ~PStr() { if (p_) heap_caps_free(p_); }
+  PStr& operator=(const PStr& o) { if (this != &o) assign(o.c_str(), o.len_); return *this; }
+  PStr& operator=(PStr&& o) noexcept {
+    if (this != &o) {
+      if (p_) heap_caps_free(p_);
+      p_ = o.p_; len_ = o.len_; cap_ = o.cap_;
+      o.p_ = nullptr; o.len_ = 0; o.cap_ = 0;
+    }
+    return *this;
+  }
+  PStr& operator=(const char* s) { assign(s, s ? strlen(s) : 0); return *this; }
+  PStr& operator=(const String& s) { assign(s.c_str(), s.length()); return *this; }
+  const char* c_str() const { return p_ ? p_ : ""; }
+  size_t length() const { return len_; }
+  void truncate(size_t n) { if (n < len_) { len_ = (uint16_t)n; p_[len_] = 0; } }
+  bool startsWith(const char* pre) const {
+    size_t n = pre ? strlen(pre) : 0;
+    return n <= len_ && memcmp(c_str(), pre, n) == 0;
+  }
+  bool operator==(const char* s) const { return strcmp(c_str(), s ? s : "") == 0; }
+  bool operator==(const String& s) const { return strcmp(c_str(), s.c_str()) == 0; }
+  bool operator!=(const char* s) const { return !(*this == s); }
+  operator String() const { return String(c_str()); }
+};
+
+// 用 PSRAM 分配元素的 std::vector 分配器 (给常驻字段表用)
+template <typename T>
+struct PsramAlloc {
+  using value_type = T;
+  PsramAlloc() noexcept = default;
+  template <typename U> PsramAlloc(const PsramAlloc<U>&) noexcept {}
+  template <typename U> struct rebind { using other = PsramAlloc<U>; };
+  T* allocate(std::size_t n) {
+    void* p = PStr::allocRaw(n * sizeof(T));
+    if (!p) std::abort();
+    return (T*)p;
+  }
+  void deallocate(T* p, std::size_t) noexcept { if (p) heap_caps_free(p); }
+  template <typename U> bool operator==(const PsramAlloc<U>&) const noexcept { return true; }
+  template <typename U> bool operator!=(const PsramAlloc<U>&) const noexcept { return false; }
+};
+
+struct KV { PStr k, v; bool num; };
+using KvVec = std::vector<KV, PsramAlloc<KV>>;
+
+
 // ============================ 业务常量 ============================
 static constexpr uint8_t  MAX_DEVICES = 6;    // 最多 6 台设备
 static constexpr uint16_t MAX_FIELDS  = 110;  // 每台设备最多显示 110 个字段 (逆变器约 94 个, 电池含单体约 81 个)
+static constexpr uint8_t  MAX_WIFI    = 5;    // 最多记住 5 组 Wi-Fi 账号密码
 
 static constexpr const char* BASE_CN       = "api.solarahorizon.cn";
 static constexpr const char* BASE_OVERSEAS = "esa-api.solarahorizon.cn";
@@ -194,7 +279,11 @@ static void touchPoll();   // 定义在后面 (GT911 轮询, 在 idleDelay 里�
 enum RunMode : uint8_t { MODE_STA = 0, MODE_SETUP = 1 };
 
 struct Config {
-  String   ssid, pass, apiKey;
+  String   ssid, pass;              // 当前(最近)连接成功的 Wi-Fi, 供显示; 真正重连用下面的列表
+  String   wifiSsid[MAX_WIFI];      // 记住的 Wi-Fi 列表 (最多 5 个, [0] = 最近保存/优先)
+  String   wifiPass[MAX_WIFI];
+  uint8_t  wifiCount = 0;
+  String   apiKey;
   String   devId[MAX_DEVICES];      // 设备 ID (device_id)
   String   devName[MAX_DEVICES];    // 备注名, 可空
   uint8_t  devCount  = 0;
@@ -220,17 +309,15 @@ struct Config {
   String   voiceTimes  = "07:30,12:00,18:30";   // 播报时刻列表 "HH:MM,HH:MM"
 };
 
-struct KV { String k, v; bool num; };
-
 struct DeviceData {
   bool     ok = false;
-  String   error;
-  String   raw;
+  PStr     error;
+  PStr     raw;
   uint32_t lastOkMs = 0;
   uint32_t dataTs = 0;              // 设备上报时间戳 (云端缓存里自带的 timestamp)
   int32_t  dataAge = -1;            // 数据距现在的秒数, -1 = 未知
   bool     stale = false;           // 数据时间戳过旧 => 设备已掉线(云端仍返回旧的缓存数据)
-  std::vector<KV> fields;           // 该设备的全部字段 (已扁平化)
+  KvVec    fields;                  // 该设备的全部字段 (已扁平化, 字段表与文本都在 PSRAM)
 };
 
 // ---- 和风天气数据 (给 dash_ui.h 的天气页使用) ----
@@ -248,8 +335,8 @@ struct WxAlertInfo {                // 单条天气预警完整信息 (供弹框
   String sender;                    // 发布单位
   String issued;                    // 发布时间 "MM-DD HH:MM"
   time_t issuedEpoch = 0;           // 发布时间 (UTC 秒, 0=解析失败), 用于判断 5 小时内新预警
-  String desc;                      // 预警详细描述
-  String instr;                     // 防御指南
+  PStr   desc;                      // 预警详细描述 (最长 1200 字节, 常驻 PSRAM)
+  PStr   instr;                     // 防御指南 (最长 1200 字节, 常驻 PSRAM)
 };
 struct WeatherData {
   bool     valid = false;
@@ -302,6 +389,10 @@ static uint32_t   gLastOkMs    = 0;   // 最近一次有设备成功的拉取周
 static uint32_t   gRebootAt    = 0;
 static String     gLastError   = "";
 static String     gApSsid      = "";
+// 已记忆的 Wi-Fi: 当前实际连上的是第几组 / 断线重连下一次要试第几组
+static int8_t  gWifiActive = -1;
+static uint8_t gWifiTryIdx = 0;
+
 
 static Preferences prefs;
 static WebServer   server(80);
@@ -313,8 +404,30 @@ static DNSServer   dns;
 // ============================ 配置存取 (NVS) ============================
 static void loadConfig() {
   prefs.begin("solar", true);
-  cfg.ssid      = prefs.getString("ssid", "");
-  cfg.pass      = prefs.getString("pass", "");
+  // ---- Wi-Fi 记忆列表 (最多 5 组) ----
+  cfg.wifiCount = 0;
+  for (uint8_t i = 0; i < MAX_WIFI; ++i) { cfg.wifiSsid[i] = ""; cfg.wifiPass[i] = ""; }
+  {
+    uint8_t wn = prefs.getUChar("wcnt", 0);
+    if (wn > MAX_WIFI) wn = MAX_WIFI;
+    for (uint8_t i = 0; i < wn; ++i) {
+      String s = prefs.getString((String("ws") + String((int)i)).c_str(), "");
+      String p = prefs.getString((String("wp") + String((int)i)).c_str(), "");
+      if (s.length() && cfg.wifiCount < MAX_WIFI) {
+        cfg.wifiSsid[cfg.wifiCount] = s;
+        cfg.wifiPass[cfg.wifiCount] = p;
+        cfg.wifiCount++;
+      }
+    }
+  }
+  // 兼容旧固件: 只有单个 ssid/pass
+  if (cfg.wifiCount == 0) {
+    String s = prefs.getString("ssid", "");
+    String p = prefs.getString("pass", "");
+    if (s.length()) { cfg.wifiSsid[0] = s; cfg.wifiPass[0] = p; cfg.wifiCount = 1; }
+  }
+  cfg.ssid      = cfg.wifiCount ? cfg.wifiSsid[0] : String("");
+  cfg.pass      = cfg.wifiCount ? cfg.wifiPass[0] : String("");
   cfg.apiKey    = prefs.getString("key", "");
   cfg.region    = prefs.getUChar("region", 0);
   cfg.interval  = prefs.getUShort("intv", 30);
@@ -378,6 +491,11 @@ static void saveConfig() {
   prefs.begin("solar", false);
   prefs.putString("ssid", cfg.ssid);
   prefs.putString("pass", cfg.pass);
+  prefs.putUChar("wcnt", cfg.wifiCount);
+  for (uint8_t i = 0; i < MAX_WIFI; ++i) {
+    prefs.putString((String("ws") + String((int)i)).c_str(), (i < cfg.wifiCount) ? cfg.wifiSsid[i] : String(""));
+    prefs.putString((String("wp") + String((int)i)).c_str(), (i < cfg.wifiCount) ? cfg.wifiPass[i] : String(""));
+  }
   prefs.putString("key", cfg.apiKey);
   prefs.putUChar("region", cfg.region);
   prefs.putUShort("intv", cfg.interval);
@@ -438,7 +556,7 @@ static String fmtDouble(double d) {
   return s;
 }
 
-static void flattenJson(JsonVariant v, const String& prefix, std::vector<KV>& out) {
+static void flattenJson(JsonVariant v, const String& prefix, KvVec& out) {
   if (out.size() >= MAX_FIELDS) return;
   if (v.is<JsonObject>()) {
     for (JsonPair kv : v.as<JsonObject>()) {
@@ -537,7 +655,7 @@ static uint32_t parseTimeStr(const char* s) {
 
 // 解析一个设备返回: 取 data.data 的全部字段 (扁平化, 最多 MAX_FIELDS 个)
 // outTs: 设备数据自带的上报时间戳 (data.data.timestamp, 缺失时回退解析 data.data.time)
-static bool parsePayload(const String& payload, std::vector<KV>& out, String& err, uint32_t& outTs) {
+static bool parsePayload(const String& payload, KvVec& out, String& err, uint32_t& outTs) {
   JsonDocument doc;
   DeserializationError e = deserializeJson(doc, payload);
   if (e) { err = String("JSON 解析失败: ") + e.c_str(); return false; }
@@ -584,7 +702,7 @@ static bool pollDevice(WiFiClientSecure& client, uint8_t i, const String& apiKey
     apiPaceWait();
     ok = apiFetch(client, apiKey, devId, base, payload, err);
   }
-  std::vector<KV> fields;
+  KvVec fields;
   uint32_t dataTs = 0;
   if (ok) ok = parsePayload(payload, fields, err, dataTs);
   if (payload.length() > 1200) payload = payload.substring(0, 1200) + "\n...(截断)";
@@ -654,7 +772,7 @@ static uint8_t pollAll() {
     else {
       String msg;
       if (gDataMux) xSemaphoreTake(gDataMux, portMAX_DELAY);
-      if (!gLastError.length()) gLastError = String("设备") + String(i + 1) + ": " + devData[i].error;
+      if (!gLastError.length()) gLastError = String("设备") + String(i + 1) + ": " + devData[i].error.c_str();
       msg = gLastError;
       if (gDataMux) xSemaphoreGive(gDataMux);
       (void)msg;
@@ -902,6 +1020,13 @@ static void wxTrimUtf8(String& s, size_t maxBytes) {
   size_t n = maxBytes;
   while (n > 0 && ((uint8_t)s[n] & 0xC0) == 0x80) --n;   // 回退到下一个字符起始字节
   s.remove(n);
+}
+static void wxTrimUtf8(PStr& s, size_t maxBytes) {
+  if (s.length() <= maxBytes) return;
+  size_t n = maxBytes;
+  const char* p = s.c_str();
+  while (n > 0 && ((uint8_t)p[n] & 0xC0) == 0x80) --n;   // 回退到下一个字符起始字节
+  s.truncate(n);
 }
 static String wxColorCn(const String& c) {
   if (c == "red")    return "红色";
@@ -1198,7 +1323,7 @@ static void pollWeather() {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.5";
+static const char FW_VERSION[] = "V0.0.6";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -1829,6 +1954,10 @@ static void handleStatus() {
   doc["age"]      = gOnline ? (int)((millis() - gLastOkMs) / 1000) : -1;
   doc["ip"]       = wifi ? WiFi.localIP().toString() : String("");
   doc["ssid"]     = cfg.ssid;
+  {
+    JsonArray wl = doc["wifilist"].to<JsonArray>();     // 已记忆的 Wi-Fi 名称 (密码不回传)
+    for (uint8_t i = 0; i < cfg.wifiCount && i < MAX_WIFI; ++i) wl.add(cfg.wifiSsid[i]);
+  }
   doc["rssi"]     = wifi ? WiFi.RSSI() : 0;
   doc["apssid"]   = gApSsid;
   doc["error"]    = gLastError;
@@ -1881,7 +2010,7 @@ static void handleStatus() {
     o["id"]    = cfg.devId[i];
     o["name"]  = cfg.devName[i];
     o["ok"]    = d.ok;
-    o["error"] = d.error;
+    o["error"] = d.error.c_str();
     o["age"]   = d.lastOkMs ? (int)((millis() - d.lastOkMs) / 1000) : -1;
     o["stale"] = d.stale;         // true = 云端有返回但设备早已停止上报 => 掉线
     o["data_age"] = d.dataAge;    // 设备最后一次上报距今秒数, -1=未知
@@ -1889,10 +2018,10 @@ static void handleStatus() {
     JsonArray fs = o["fields"].to<JsonArray>();
     for (auto& kv : d.fields) {
       JsonObject f = fs.add<JsonObject>();
-      f["k"] = kv.k;
-      f["v"] = kv.v;
+      f["k"] = kv.k.c_str();
+      f["v"] = kv.v.c_str();
     }
-    o["raw"] = d.raw;
+    o["raw"] = d.raw.c_str();
   }
   if (gDataMux) xSemaphoreGive(gDataMux);
   sendJson(200, doc);
@@ -1931,7 +2060,7 @@ static void replySaved(bool restart) {
   doc["ok"] = true;
   doc["reboot"] = restart;
   JsonArray miss = doc["missing"].to<JsonArray>();
-  if (!cfg.ssid.length())   miss.add("Wi-Fi");
+  if (!cfg.wifiCount)       miss.add("Wi-Fi");
   if (!cfg.apiKey.length()) miss.add("API Key");
   if (!cfg.devCount)        miss.add("设备 ID");
   sendJson(200, doc);
@@ -1941,13 +2070,55 @@ static void replySaved(bool restart) {
 static void handleWifi() {
   JsonDocument doc;
   if (deserializeJson(doc, server.arg("plain"))) { sendResult(400, false, "请求格式错误"); return; }
+
+  // 删除一组已记忆的 Wi-Fi: 立即写入 NVS 生效, 不必重启
+  String del = doc["del"] | ""; del.trim();
+  if (del.length()) {
+    bool found = false;
+    for (uint8_t i = 0; i < cfg.wifiCount; ++i) {
+      if (cfg.wifiSsid[i] == del) {
+        for (uint8_t j = i; j + 1 < cfg.wifiCount; ++j) { cfg.wifiSsid[j] = cfg.wifiSsid[j + 1]; cfg.wifiPass[j] = cfg.wifiPass[j + 1]; }
+        cfg.wifiCount--;
+        cfg.wifiSsid[cfg.wifiCount] = ""; cfg.wifiPass[cfg.wifiCount] = "";
+        found = true;
+        break;
+      }
+    }
+    if (cfg.wifiCount) {
+      if (cfg.ssid == del) { cfg.ssid = cfg.wifiSsid[0]; cfg.pass = cfg.wifiPass[0]; }
+      gWifiTryIdx = (gWifiTryIdx < cfg.wifiCount) ? gWifiTryIdx : 0;
+    } else {
+      cfg.ssid = ""; cfg.pass = "";
+    }
+    saveConfig();
+    sendResult(200, found, found ? "" : "未找到该 Wi-Fi");
+    return;
+  }
+
   String ssid = doc["ssid"] | ""; ssid.trim();
   String pass = doc["pass"] | "";
   if (!ssid.length() || ssid.length() > 32) { sendResult(400, false, "Wi-Fi 名称不能为空且不超过 32 字符"); return; }
   if (pass.length() > 64)                   { sendResult(400, false, "Wi-Fi 密码过长"); return; }
+
+  // 添加/更新一组: 已存在则更新密码 (密码留空 = 保持原密码) 并移到列表头;
+  // 新账号插到列表头; 超过 5 组时淘汰排在最后 (最久没保存过的) 的那组
+  int idx = -1;
+  for (uint8_t i = 0; i < cfg.wifiCount; ++i) if (cfg.wifiSsid[i] == ssid) { idx = i; break; }
+  if (idx >= 0) {
+    String keep = pass.length() ? pass : cfg.wifiPass[idx];
+    for (uint8_t j = (uint8_t)idx; j > 0; --j) { cfg.wifiSsid[j] = cfg.wifiSsid[j - 1]; cfg.wifiPass[j] = cfg.wifiPass[j - 1]; }
+    cfg.wifiSsid[0] = ssid;
+    cfg.wifiPass[0] = keep;
+  } else {
+    uint8_t last = (cfg.wifiCount < MAX_WIFI) ? cfg.wifiCount : (uint8_t)(MAX_WIFI - 1);
+    for (uint8_t j = last; j > 0; --j) { cfg.wifiSsid[j] = cfg.wifiSsid[j - 1]; cfg.wifiPass[j] = cfg.wifiPass[j - 1]; }
+    cfg.wifiSsid[0] = ssid;
+    cfg.wifiPass[0] = pass;
+    cfg.wifiCount = (uint8_t)(last + 1);
+  }
   cfg.ssid = ssid;
-  cfg.pass = pass;
-  replySaved(true);       // Wi-Fi 变更后重启, 连上路由器后屏幕显示设备 IP 引导页
+  cfg.pass = cfg.wifiPass[0];
+  replySaved(true);       // 重启后按实际能扫描到的已记忆 Wi-Fi 自动连接
 }
 
 static void handleApi() {
@@ -2296,7 +2467,7 @@ static void handleProbe() {
     o["ok"] = ok;
     if (!ok) o["error"] = err;
     if (ok) {
-      std::vector<KV> fields;
+      KvVec fields;
       String perr;
       uint32_t pts = 0;
       if (parsePayload(payload, fields, perr, pts)) {
@@ -2310,8 +2481,8 @@ static void handleProbe() {
         JsonArray fs = o["fields"].to<JsonArray>();
         for (auto& kv : fields) {
           JsonObject f = fs.add<JsonObject>();
-          f["k"] = kv.k;
-          f["v"] = kv.v;
+          f["k"] = kv.k.c_str();
+          f["v"] = kv.v.c_str();
         }
       } else {
         o["parse_error"] = perr;
@@ -3011,20 +3182,67 @@ static void startWeb() {
 }
 
 // ============================ 模式切换 ============================
+// 连接成功后的收尾: 记下账号, 同步时间 (用于判断设备数据是否离线)
+static void wifiConnected(uint8_t idx) {
+  gWifiActive = (int8_t)idx;
+  gWifiTryIdx = (uint8_t)((idx + 1) % (cfg.wifiCount ? cfg.wifiCount : 1));
+  cfg.ssid = cfg.wifiSsid[idx];
+  cfg.pass = cfg.wifiPass[idx];
+  configTime(8 * 3600, 0, "ntp.aliyun.com", "ntp.tencent.com", "pool.ntp.org");
+  delay(150);
+}
+
+// 启动时连接: 扫描附近实际存在的已记忆 Wi-Fi, 扫到的按信号从强到弱优先尝试;
+// 扫不到的 (隐藏 SSID / 扫描失败) 按记忆顺序排在后面兜底。成功返回 true。
 static bool connectSTA(uint32_t timeoutMs) {
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
-  WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
+  uint8_t n = (cfg.wifiCount > MAX_WIFI) ? MAX_WIFI : cfg.wifiCount;
+  if (n == 0) return false;
   uint32_t t0 = millis();
-  while (millis() - t0 < timeoutMs) {
-    if (WiFi.status() == WL_CONNECTED) {
-      // 联网后同步时间: 用于比对设备数据自带的时间戳, 判断设备是否掉线
-      configTime(8 * 3600, 0, "ntp.aliyun.com", "ntp.tencent.com", "pool.ntp.org");
-      delay(150);
-      return true;
+
+  int8_t  rssi[MAX_WIFI];
+  uint8_t order[MAX_WIFI];
+  for (uint8_t i = 0; i < n; ++i) { rssi[i] = -128; order[i] = i; }
+  int found = WiFi.scanNetworks(false, true);        // 同步扫描 (约 2~4 秒)
+  if (found > 0) {
+    for (uint8_t i = 0; i < n; ++i) {
+      for (int k = 0; k < found; ++k) {
+        if (WiFi.SSID(k) == cfg.wifiSsid[i]) {
+          int r = WiFi.RSSI(k);
+          if (r > (int)rssi[i]) rssi[i] = (int8_t)r;
+        }
+      }
     }
-    delay(100);
   }
+  WiFi.scanDelete();
+  // 按信号降序 (稳定冒泡: 信号相同或都没扫到的保持记忆顺序)
+  for (uint8_t a = 0; a < n; ++a)
+    for (uint8_t b = a + 1; b < n; ++b)
+      if (rssi[order[b]] > rssi[order[a]]) { uint8_t t = order[a]; order[a] = order[b]; order[b] = t; }
+  Serial.printf("[WIFI] scan=%d, try order:", found);
+  for (uint8_t i = 0; i < n; ++i) Serial.printf(" #%u(%d)", (unsigned)order[i], (int)rssi[order[i]]);
+  Serial.println();
+
+  for (uint8_t c = 0; c < n; ++c) {
+    uint8_t idx = order[c];
+    uint32_t elapsed = millis() - t0;
+    if (elapsed >= timeoutMs) break;
+    uint32_t per = timeoutMs - elapsed;
+    if (per > 10000) per = 10000;        // 单组最多等 10 秒
+    WiFi.disconnect();
+    WiFi.begin(cfg.wifiSsid[idx].c_str(), cfg.wifiPass[idx].c_str());
+    uint32_t ts = millis();
+    while (millis() - ts < per) {
+      if (WiFi.status() == WL_CONNECTED) {
+        wifiConnected(idx);
+        Serial.printf("[WIFI] connected to saved #%u %s\n", (unsigned)idx, cfg.wifiSsid[idx].c_str());
+        return true;
+      }
+      delay(100);
+    }
+  }
+  WiFi.disconnect();
   return false;
 }
 
@@ -3143,7 +3361,7 @@ void setup() {
   setupWebRoutes();
 
   // 只要 Wi-Fi 已配好就直接连路由器; API Key / 设备未配完时显示 IP 引导页, 让用户访问该 IP 继续配置
-  bool hasWifi = cfg.ssid.length() > 0;
+  bool hasWifi = cfg.wifiCount > 0;
   if (!hasWifi || getForceAp()) {
     Serial.println("[SYS] no wifi config or force setup -> AP mode");
     startSetupAP();
@@ -3152,7 +3370,7 @@ void setup() {
 
   gMode = MODE_STA;
   uiDrawConnectingScreen();
-  if (!connectSTA(15000)) {
+  if (!connectSTA(20000)) {
     Serial.println("[WIFI] connect timeout -> AP mode");
     startSetupAP();
     return;
@@ -3230,10 +3448,27 @@ void loop() {
     if (WiFi.status() != WL_CONNECTED) {
       if (now - lastWifiTry > 10000) {
         lastWifiTry = now;
+        // 断线 / 换了地方: 每 10 秒轮换下一组已记忆的 Wi-Fi, 哪个实际存在就能连上
+        // (前 10 秒留给 autoReconnect 先试上次连上的那组)
+        uint8_t n = (cfg.wifiCount > MAX_WIFI) ? MAX_WIFI : cfg.wifiCount;
         WiFi.disconnect();
-        WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
+        if (n == 0) {
+          WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
+        } else {
+          uint8_t idx = (gWifiTryIdx < n) ? gWifiTryIdx : 0;
+          WiFi.begin(cfg.wifiSsid[idx].c_str(), cfg.wifiPass[idx].c_str());
+          gWifiTryIdx = (uint8_t)((idx + 1) % n);
+          Serial.printf("[WIFI] retry saved #%u %s\n", (unsigned)idx, cfg.wifiSsid[idx].c_str());
+        }
       }
     } else {
+      // 连上后记录实际连的是哪组已记忆的 Wi-Fi (状态接口/网页显示当前 SSID 用)
+      if (cfg.ssid != WiFi.SSID()) {
+        cfg.ssid = WiFi.SSID();
+        for (uint8_t i = 0; i < cfg.wifiCount; ++i) {
+          if (cfg.wifiSsid[i] == cfg.ssid) { gWifiActive = (int8_t)i; cfg.pass = cfg.wifiPass[i]; break; }
+        }
+      }
       if (gUiScreen == UI_SCR_IP) {
         // IP 引导屏: 等待网页端保存 API Key 与设备列表, 配齐后立即切到看板 (网络任务随即可立即拉取)
         if (cfg.apiKey.length() && cfg.devCount > 0) {

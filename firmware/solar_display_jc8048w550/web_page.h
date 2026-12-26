@@ -88,6 +88,11 @@ label .vnum{float:right;color:var(--acc);font-weight:600;font-variant-numeric:ta
 .cfg .cand{font-size:17px;padding:11px 14px}
 .cfg .cand b{font-size:18px}
 .cfg .pick{font-size:16px}
+.witem{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);font-size:15px}
+.witem:last-child{border-bottom:0}
+.witem .wn{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.witem .wcur{color:var(--acc);font-size:12px;font-style:normal;margin-left:8px;font-weight:600}
+.witem button.ghost{flex:none;padding:6px 12px;font-size:13px;border-radius:8px}
 .tab{font-size:13px}
 .actions{display:flex;gap:10px;margin-top:14px;flex-wrap:wrap;align-items:center}
 .hint{font-size:12px;color:var(--mut);margin-top:6px;line-height:1.55}
@@ -287,7 +292,11 @@ button.ghost.danger{border-color:#7f1d1d;color:#f87171}
         <button class="btn" id="btnSaveWifi" type="button">保存 Wi-Fi</button>
       </div>
       <div class="msg" id="msgWifi"></div>
-      <div class="hint">保存后设备自动重启并连接路由器；连上后屏幕会显示设备 IP，用浏览器访问该 IP 完成 API Key 填写与设备绑定。</div>
+      <div id="wifiSavedBox" style="display:none;margin-top:14px">
+        <label style="margin-top:0">已记忆的 Wi-Fi（最多 5 个，开机/断线时自动连接实际存在的那个）</label>
+        <div id="wifiSaved"></div>
+      </div>
+      <div class="hint">最多记住 5 组 Wi-Fi 账号密码：保存后设备自动重启，先扫描附近实际存在的已记忆 Wi-Fi，按信号从强到弱依次尝试（扫不到的按记忆顺序兜底），连上后屏幕会显示设备 IP，用浏览器访问该 IP 完成 API Key 填写与设备绑定。重复保存同一名称会更新密码（密码留空 = 保持原密码）并排到最前；超过 5 组时自动淘汰最早保存的那组。</div>
     </div>
   </section>
 
@@ -795,6 +804,21 @@ function loadStatus(){
     else {pill('离线','err')}
     $('#sum').textContent=devs.length?(devs.length+' 台设备 · '+okN+' 台在线'+(staleN?' · '+staleN+' 台掉线':'')):'';
     $('#wifiCur').textContent=(s.mode==='setup')?'当前：配网热点模式':(s.wifi?('当前：已连接 '+s.ssid):'当前：未连接');
+    /* 已记忆的 Wi-Fi 列表 */
+    var wsaved=s.wifilist||[], wbox=$('#wifiSavedBox');
+    if(wbox){
+      if(wsaved.length){
+        var wh='';
+        for(var wi=0;wi<wsaved.length;wi++){
+          var wn=wsaved[wi];
+          wh+='<div class="witem"><span class="wn">'+esc(wn)+(s.wifi&&wn===s.ssid?'<i class="wcur">当前</i>':'')+'</span><button type="button" class="ghost" data-wdel="'+esc(wn)+'">删除</button></div>';
+        }
+        $('#wifiSaved').innerHTML=wh;
+        wbox.style.display='';
+      }else{
+        wbox.style.display='none';
+      }
+    }
     /* 天气状态 */
     var ws=$('#wxState');
     if(ws){
@@ -899,6 +923,20 @@ $('#btnSaveWifi').onclick=function(){
     if(!j.ok){say('msgWifi',j.error||'保存失败','err');return}
     afterSaved(j,'msgWifi');
   }).catch(function(e){b.disabled=false;say('msgWifi','保存失败：'+e,'err')});
+};
+/* 删除一组已记忆的 Wi-Fi (立即生效, 不重启) */
+$('#wifiSaved').onclick=function(e){
+  var t=e.target;
+  while(t&&t!==this&&!t.getAttribute('data-wdel'))t=t.parentNode;
+  if(!t||t===this)return;
+  var ss=t.getAttribute('data-wdel');
+  if(!confirm('删除已记忆的 Wi-Fi「'+ss+'」？'))return;
+  t.disabled=true;
+  post('/api/wifi',{del:ss}).then(function(j){
+    if(!j.ok){t.disabled=false;say('msgWifi','删除失败：'+(j.error||''),'err');return}
+    say('msgWifi','已删除「'+ss+'」','ok');
+    loadStatus();
+  }).catch(function(e){t.disabled=false;say('msgWifi','删除失败：'+e,'err')});
 };
 
 /* ---------- 页面 3: 保存 API 配置 ---------- */

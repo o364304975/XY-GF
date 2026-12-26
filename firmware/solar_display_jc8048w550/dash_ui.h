@@ -707,7 +707,7 @@ static bool uiBatTempRange(const DeviceData& d, int& tmin, int& tmax) {
   bool has = false;
   double lo = 0, hi = 0;
   for (const auto& kv : d.fields) {
-    const String& k = kv.k;
+    const PStr& k = kv.k;
     bool isCell = k.startsWith("单体温度") || k.startsWith("电芯温度") ||
                   k.startsWith("cellTemp") || k.startsWith("celltemp");
     if (!isCell || !kv.v.length()) continue;
@@ -905,14 +905,22 @@ static constexpr int WXP_BTN_W = 88, WXP_BTN_H = 32, WXP_BTN_GAP = 8;
 static constexpr int WXP_MAX_PAGES = 24;
 
 struct WxPopLine {
-  String   text;
+  PStr     text;        // 行文本 (PSRAM 字符串)
   UiFontId font;
   uint16_t color;
   int16_t  y;        // 相对正文顶部
   int16_t  h;        // 行高 (含行间距)
   uint8_t  divider;  // 1 = 分隔线
 };
-static WxPopLine gWxPopLines[WXP_MAX_LINES];
+// 行缓存 160 行约 4.5KB: 懒分配到 PSRAM (纯 CPU 访问, 无 DMA), 不再常驻内部 RAM
+static WxPopLine* gWxPopLines = nullptr;
+static WxPopLine* wxPopLines() {
+  if (!gWxPopLines) {
+    void* mem = PStr::allocRaw(sizeof(WxPopLine) * WXP_MAX_LINES);
+    if (mem) gWxPopLines = new (mem) WxPopLine[WXP_MAX_LINES];
+  }
+  return gWxPopLines;
+}
 static int  gWxPopN = 0;
 static int  gWxPopContentH = 0;
 static int  gWxPopMaxW = 0;
@@ -936,6 +944,7 @@ static int gWxPageCount = 0;
 static void wxPopPushLine(const String& s, UiFontId fid, uint16_t col, int lh, int gap, bool divider = false) {
   if (gap > 0) gWxPopContentH += gap;
   if (gWxPopN < WXP_MAX_LINES) {
+    if (!wxPopLines()) return;
     WxPopLine& L = gWxPopLines[gWxPopN++];
     L.text = s;
     L.font = fid;
@@ -996,7 +1005,7 @@ static void wxPopWrap(const String& s, UiFontId fid, uint16_t col, int maxW, int
 }
 
 static void wxPopClear() {
-  for (int i = 0; i < gWxPopN; ++i) gWxPopLines[i].text = "";
+  if (gWxPopLines) for (int i = 0; i < gWxPopN; ++i) gWxPopLines[i].text = "";
   gWxPopN = 0;
   gWxPopContentH = 0;
   gWxPopMaxW = 0;
@@ -1389,7 +1398,7 @@ static void uiDrawWxPopBody(const WxPopLayout& L) {
     if (ln.divider) {
       if (i > i0) canvas.fillRect(L.textX + 4, ly + ln.h / 2, L.textW - 8, 1, U_LINE);
     } else if (ln.text.length()) {
-      uiText(ln.font, ln.color, ln.text, L.textX, ly, UA_LEFT, UV_TOP);
+      uiText(ln.font, ln.color, ln.text.c_str(), L.textX, ly, UA_LEFT, UV_TOP);
     }
   }
   uiResetClip();
