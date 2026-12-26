@@ -1323,7 +1323,7 @@ static void pollWeather() {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.6";
+static const char FW_VERSION[] = "V0.0.7";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -1582,6 +1582,7 @@ static uint8_t voiceAlertEventId(const String& ev) {
   if (ev == "森林火险") return (uint8_t)V_ALERT_E_SENLINGHUOXIAN;
   if (ev == "重污染")   return (uint8_t)V_ALERT_E_ZHONGWURAN;
   if (ev == "海上大风") return (uint8_t)V_ALERT_E_HAISHANGDAFENG;
+  if (ev == "低温")     return (uint8_t)V_ALERT_E_DIWEN;
   return (uint8_t)V_ALERT_WEATHER;
 }
 static uint8_t voiceAlertColorId(const String& c) {

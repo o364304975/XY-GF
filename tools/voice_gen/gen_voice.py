@@ -39,6 +39,7 @@ ITEMS = [
     ("V_ALERT_E_LUJIEBING", "道路结冰"), ("V_ALERT_E_LEIYUDAFENG", "雷雨大风"),
     ("V_ALERT_E_QIANGDUILIU", "强对流"), ("V_ALERT_E_SENLINGHUOXIAN", "森林火险"),
     ("V_ALERT_E_ZHONGWURAN", "重污染"), ("V_ALERT_E_HAISHANGDAFENG", "海上大风"),
+    ("V_ALERT_E_DIWEN", "低温"),
 ]
 
 # 和风天气 now.text 常见取值

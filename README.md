@@ -100,7 +100,7 @@ esptool --chip esp32s3 -p COM19 -b 460800 write_flash 0x10000 firmware/release/s
 
 ```json
 {
-  "version": "V0.0.6",
+  "version": "V0.0.7",
   "file": "firmware/release/solar_display_jc8048w550_app.bin"
 }
 ```
