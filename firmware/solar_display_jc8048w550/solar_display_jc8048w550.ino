@@ -2261,6 +2261,12 @@ static String otaNowStr() {
 }
 // 版本号比较 (点分数字, 如 2026.12.25.2): a > b ?
 static bool otaVerNewer(const String& a, const String& b) {
+  // 版本命名分两套: 旧版为日期式 (2026.12.25.27), 新版为 V 前缀 (V0.0.1)。
+  // V 前缀一律视为比日期式更新: 既能挡住 CDN 缓存里的旧日期版本被当成"新版本"把设备降级,
+  // 也让仍在日期版本上的设备可以自动升到 V 系列。
+  bool av = a.length() && (a[0] == 'V' || a[0] == 'v');
+  bool bv = b.length() && (b[0] == 'V' || b[0] == 'v');
+  if (av != bv) return av;
   int ia = 0, ib = 0, la = a.length(), lb = b.length();
   while (ia < la || ib < lb) {
     long va = 0, vb = 0;

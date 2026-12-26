@@ -5,7 +5,7 @@
 #include "ui_font.h"
 #include "ui_fb16.h"
 
-enum UiFontId : uint8_t { UF16 = 0, UF20, UF24, UF30, UF38, UF52, UF76, UF88, UF_COUNT };
+enum UiFontId : uint8_t { UF16 = 0, UF20, UF24, UF30, UF38, UF52, UF76, UF88, UF100, UF_COUNT };
 enum UiAlign  : uint8_t { UA_LEFT = 0, UA_CENTER, UA_RIGHT };
 enum UiValign : uint8_t { UV_TOP = 0, UV_MID, UV_BOT };
 

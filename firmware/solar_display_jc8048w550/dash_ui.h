@@ -370,7 +370,7 @@ static void uiCellCol(int x, int y, int w, int h, const char* label, const Strin
 }
 
 // 大号电量格: 剩余电量/电池容量 大字 + 三档配色 (<=30 红, <=60 黄, 其余绿)
-// 排版以最宽的 "100%" 为基准: 数字用能放下的最大字号 (UF88 优先), 百分号用更小字号贴在数字右侧;
+// 排版以最宽的 "100%" 为基准: 数字用能放下的最大字号 (UF100 优先), 百分号用更小字号贴在数字右下角;
 // 整体居中, 保证不超出卡片边框、不压上方标签文字 (如 85.5% -> 大字 "85" + 小字 ".5" + 更小 "%")。
 static void uiCellBigPct(int x, int y, int w, int h, const char* label, bool live, bool hasPct, double pct,
                          const UiFontId* fit, int fitN, UiFontId labFid = UF20) {
@@ -405,14 +405,15 @@ static void uiCellBigPct(int x, int y, int w, int h, const char* label, bool liv
     }
   }
 
-  // 数字字号从大到小尝试; 小数用较小字号贴底, 百分号用更小字号贴右侧并垂直居中于数字
-  static const UiFontId BIG_F[5]  = { UF88, UF76, UF52, UF38, UF30 };
+  // 数字字号从大到小尝试; 小数与百分号用较小字号, 底部对齐数字基线 (落在数字右下角)
+  static const UiFontId BIG_F[6]  = { UF100, UF88, UF76, UF52, UF38, UF30 };
   static const UiFontId FRAC_F[4] = { UF38, UF30, UF24, UF20 };
   static const UiFontId PCT_F[3]  = { UF24, UF20, UF16 };
 
-  for (int i = 0; i < 5; ++i) {
+  for (int i = 0; i < 6; ++i) {
     const UiFontDef& bd = UI_FONTS[BIG_F[i]];
-    if ((int)bd.asc + 4 > availH) continue;           // 行高放不下 -> 换小字号
+    int digitH = (int)bd.px * 78 / 100;                // 数字字形实际高度 (约 0.78 倍字号)
+    if (digitH + 4 > availH) continue;                // 高度放不下 -> 换小字号
     int mw = uiTextW(BIG_F[i], mainPart);
     if (mw > availW) continue;
     int fw = 0, pw = 0;
@@ -447,8 +448,8 @@ static void uiCellBigPct(int x, int y, int w, int h, const char* label, bool liv
       uiText(ff, col, frac, startX + mw, baseY + (int)fd.px - (int)fd.asc, UA_LEFT, UV_BOT);   // 小数底对齐数字基线
     }
     if (pctMark.length()) {
-      int midY = baseY - (int)(bd.asc * 0.45f);       // 百分号垂直居中于数字高度
-      uiText(pf, col, pctMark, startX + mw + fw, midY, UA_LEFT, UV_MID);
+      const UiFontDef& pd = UI_FONTS[pf];
+      uiText(pf, col, pctMark, startX + mw + fw, baseY + (int)pd.px - (int)pd.asc, UA_LEFT, UV_BOT);   // 百分号在数字右下角
     }
     return;
   }
@@ -569,7 +570,7 @@ static void uiDrawInvPanel(int x, int y, int w, int h, int idx) {
   uiPanelHeader(x, y, w, TXT_UI_INV, st, stc);
 
   int bodyX = x + 14, bodyY = y + 48, bodyW = w - 28, bodyH = h - 48 - 12;
-  int sideW = 190, gap = 8;
+  int sideW = 216, gap = 8;              // 右栏加宽: 电量数字用 UF100 也能容纳 100% 不超框
   int gridW = bodyW - sideW - gap;
   const int cols = 2, rows = 5, gGap = 6;
   int cw = (gridW - (cols - 1) * gGap) / cols;
@@ -690,7 +691,7 @@ static void uiDrawBatPanel(int x, int y, int w, int h, int idx, int batNo, bool 
     return;
   }
   // 左侧: 电池电压 / 电池功率 — 按 7 位字符 "0000.0W" 预留宽度 (最大数字位数 + 小数 + 单位)
-  int leftW = 152, gap = 8;
+  int leftW = 132, gap = 8;              // 右栏加宽: 剩余电量用 UF100 也能容纳 100% 不超框
   int bigW = bodyW - leftW - gap;
   int lh = (bodyH - 6) / 2;
   uiCellCol(bodyX, bodyY, leftW, lh, TXT_UI_C_BATV, uiVal(live, hbv, bv, 1, "V"), live, FIT_24_16, 3, UA_LEFT, "0000.0W");

@@ -15,9 +15,9 @@ SKETCH = os.path.abspath(os.path.join(HERE, "..", "..", "firmware", "solar_displ
 OUT = os.path.join(SKETCH, "ui_font.h")
 FONT_PATH = r"C:\Windows\Fonts\msyhbd.ttc"
 
-SIZES = [("UF16", 16), ("UF20", 20), ("UF24", 24), ("UF30", 30), ("UF38", 38), ("UF52", 52), ("UF76", 76), ("UF88", 88)]
+SIZES = [("UF16", 16), ("UF20", 20), ("UF24", 24), ("UF30", 30), ("UF38", 38), ("UF52", 52), ("UF76", 76), ("UF88", 88), ("UF100", 100)]
 FULL_SIZES = {"UF16", "UF20", "UF24", "UF30", "UF38"}
-BIG_SIZES = {"UF52", "UF76", "UF88"}
+BIG_SIZES = {"UF52", "UF76", "UF88", "UF100"}
 GB_SIZES = set()   # 不内嵌 GB2312 全量字库(体积过大, 3MB 分区放不下); 动态中文靠 EXTRA + field_cn.h 语料
 EXTRA_FILE = "field_cn.h"   # 设备字段名(会在屏幕上显示)也纳入语料
 
