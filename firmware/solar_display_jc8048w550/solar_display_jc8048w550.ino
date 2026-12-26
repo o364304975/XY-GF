@@ -1206,8 +1206,8 @@ static bool voiceI2sInit() {
   i2s_chan_config_t cc = {};
   cc.id = I2S_NUM_0;
   cc.role = I2S_ROLE_MASTER;
-  cc.dma_desc_num = 8;
-  cc.dma_frame_num = 480;             // 8*480 样本 = 240ms 缓冲, 足以扛住页面重绘/网页请求/网络任务打断
+  cc.dma_desc_num = 6;
+  cc.dma_frame_num = 480;             // 6*480 样本 = 180ms 缓冲 (语音任务独立运行, 足够抗打断, 同时省内部 RAM)
   cc.auto_clear_after_cb = true;     // 播完自动补零, 避免尾巴重复
   cc.auto_clear_before_cb = false;
   cc.allow_pd = false;
@@ -1302,7 +1302,7 @@ static void voicePlaySeq(const uint8_t* seq, int n) {
   voiceWriteSilence(480);              // 30ms 预静音: 填 DMA + 让功放稳定后再出声音
   for (int i = 0; i < n; ++i) voicePlayClip(seq[i]);
   // 末尾静音要盖过整个 DMA 缓冲 (8*480=3840 样本) + 60ms, 保证最后一句完整播完再停时钟
-  voiceWriteSilence(8 * 480 + 960);
+  voiceWriteSilence(6 * 480 + 960);   // 6*480 样本 DMA 深度 + 60ms
   i2s_channel_disable(gVoiceI2S);
 }
 
@@ -2219,7 +2219,7 @@ static void handleSetup() {
 }
 
 // ============================ 系统信息 / 在线升级 (OTA) ============================
-static const char FW_VERSION[] = "2026.12.25.26";
+static const char FW_VERSION[] = "2026.12.25.27";
 #define OTA_REPO_OWNER "o364304975"
 #define OTA_REPO_NAME  "XY-GF"
 #define OTA_BRANCH     "main"
