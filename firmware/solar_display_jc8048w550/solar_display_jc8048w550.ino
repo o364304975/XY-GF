@@ -1191,17 +1191,23 @@ static void lightService(bool force) {
 #include "voice_data.h"
 
 static i2s_chan_handle_t gVoiceI2S = nullptr;
-static bool              gVoiceReady = false;
-static bool              gVoicePlaying = false;
+static bool              gVoiceReady = false;     // 语音模块可用 (队列 + 播报任务已就绪)
+static bool              gVoicePlaying = false;   // 已入队/正在播报
+static QueueHandle_t     gVoiceQueue = nullptr;
 static String            gVoiceSpokeStamp = "";   // "YYYYMMDDHHMM" 已播报过的时刻
 
-static bool voiceBegin() {
-  if (gVoiceI2S) return gVoiceReady;
+static constexpr int VOICE_SEQ_MAX = 48;
+struct VoiceJob { uint8_t n; uint8_t seq[VOICE_SEQ_MAX]; };
+
+// 懒初始化 I2S: 启动阶段不初始化/不使能 I2S (功放一直保持安静, 不会因浮空引脚或空转欠载产生咔咔声),
+// 只有真正要播报时才初始化并使能, 播报结束后 disable 通道让功放回到静音。
+static bool voiceI2sInit() {
+  if (gVoiceI2S) return true;
   i2s_chan_config_t cc = {};
   cc.id = I2S_NUM_0;
   cc.role = I2S_ROLE_MASTER;
-  cc.dma_desc_num = 6;
-  cc.dma_frame_num = 320;
+  cc.dma_desc_num = 8;
+  cc.dma_frame_num = 480;             // 8*480 样本 = 240ms 缓冲, 足以扛住页面重绘/网页请求/网络任务打断
   cc.auto_clear_after_cb = true;     // 播完自动补零, 避免尾巴重复
   cc.auto_clear_before_cb = false;
   cc.allow_pd = false;
@@ -1233,13 +1239,12 @@ static bool voiceBegin() {
   sc.gpio_cfg.dout = (gpio_num_t)I2S_DOUT;
   sc.gpio_cfg.din  = I2S_GPIO_UNUSED;
   e = i2s_channel_init_std_mode(gVoiceI2S, &sc);
-  if (e == ESP_OK) e = i2s_channel_enable(gVoiceI2S);
   if (e != ESP_OK) {
     Serial.printf("[VOICE] i2s init fail %d\n", (int)e);
+    i2s_del_channel(gVoiceI2S); gVoiceI2S = nullptr;
     return false;
   }
-  gVoiceReady = true;
-  Serial.printf("[VOICE] I2S ready: BCLK=%d LRC=%d DOUT=%d, %d Hz u-law, clips=%d, %u bytes\n",
+  Serial.printf("[VOICE] I2S init: BCLK=%d LRC=%d DOUT=%d, %d Hz u-law, clips=%d, %u bytes\n",
                 I2S_BCLK, I2S_LRC, I2S_DOUT, VOICE_SAMPLE_RATE, (int)V_COUNT, (unsigned)sizeof(VOICE_DATA));
   return true;
 }
@@ -1251,9 +1256,10 @@ static inline int16_t ulaw2lin(uint8_t u) {
   return (int16_t)((u & 0x80) ? (0x84 - t) : (t - 0x84));
 }
 
-// 播放一个语音片段 (边播边响应网页/触摸, 不卡死); 按 cfg.voiceVol (0~100) 做软件音量缩放
+// 播放一个语音片段; 按 cfg.voiceVol (0~100) 做软件音量缩放
+// 仅在独立语音任务 (voiceTask) 中调用: 不在这里处理网页/触摸, 保证严格按时喂数据, 不会断音。
 static void voicePlayClip(uint8_t id) {
-  if (!gVoiceReady || id >= V_COUNT) return;
+  if (!gVoiceReady || !gVoiceI2S || id >= V_COUNT) return;
   const VoiceClip& c = VOICE_CLIPS[id];
   const uint8_t* p = (const uint8_t*)VOICE_DATA + c.off;
   int16_t buf[160];                   // 10ms @16kHz
@@ -1262,7 +1268,6 @@ static void voicePlayClip(uint8_t id) {
   uint32_t i = 0;
   uint32_t t0 = millis();
   while (i < c.len) {
-    if (!gVoiceReady) break;
     int n = 0;
     while (n < 160 && i < c.len) {
       int32_t s = (int32_t)ulaw2lin(p[i++]) * (int32_t)vol / 100;
@@ -1270,19 +1275,65 @@ static void voicePlayClip(uint8_t id) {
       buf[n++] = (int16_t)s;
     }
     size_t wr = 0;
-    i2s_channel_write(gVoiceI2S, buf, (size_t)n * 2, &wr, 300);
-    if (gServerOn) server.handleClient();
-    touchPoll();
-    if (millis() - t0 > 30000UL) break;   // 保护: 单片最长 30 秒
+    // portMAX_DELAY: 宁可等也不丢样本 (超时返回会丢数据 -> 断音)
+    i2s_channel_write(gVoiceI2S, buf, (size_t)n * 2, &wr, portMAX_DELAY);
+    if (millis() - t0 > 60000UL) break;   // 保护: 单片最长 60 秒
   }
 }
 
+// 写静音样本 (分 10ms 块), 用于播报前预填缓冲与播报后把 DMA 排空
+static void voiceWriteSilence(int samples) {
+  int16_t z[160] = {0};
+  while (samples > 0) {
+    int n = samples > 160 ? 160 : samples;
+    size_t wr = 0;
+    i2s_channel_write(gVoiceI2S, z, (size_t)n * 2, &wr, portMAX_DELAY);
+    samples -= n;
+  }
+}
+
+// 播放整段播报序列: 使能通道 -> 预填静音 -> 逐片段连播 -> 排空静音 -> 关闭通道 (功放回到安静)
 static void voicePlaySeq(const uint8_t* seq, int n) {
+  if (!voiceI2sInit()) return;
+  if (i2s_channel_enable(gVoiceI2S) != ESP_OK) {
+    Serial.println("[VOICE] i2s enable failed");
+    return;
+  }
+  voiceWriteSilence(480);              // 30ms 预静音: 填 DMA + 让功放稳定后再出声音
   for (int i = 0; i < n; ++i) voicePlayClip(seq[i]);
-  // 末尾补 30ms 静音, 让功放把最后一帧吐完
-  int16_t z[480] = {0};
-  size_t wr = 0;
-  i2s_channel_write(gVoiceI2S, z, sizeof(z), &wr, 300);
+  // 末尾静音要盖过整个 DMA 缓冲 (8*480=3840 样本) + 60ms, 保证最后一句完整播完再停时钟
+  voiceWriteSilence(8 * 480 + 960);
+  i2s_channel_disable(gVoiceI2S);
+}
+
+// 独立语音播报任务 (Core 0): 与主循环的页面重绘/网页请求/网络任务完全解耦, 不会中途断音
+static void voiceTask(void*) {
+  VoiceJob job;
+  for (;;) {
+    if (xQueueReceive(gVoiceQueue, &job, portMAX_DELAY) != pdTRUE) continue;
+    voicePlaySeq(job.seq, job.n);
+    gVoicePlaying = false;
+  }
+}
+
+static bool voiceBegin() {
+  if (gVoiceQueue) return gVoiceReady;
+  // 注意: 这里不初始化 I2S, 也不接管 I2S 引脚 (setup 开头已把三脚拉低), 启动全程功放安静无咔咔声
+  gVoiceQueue = xQueueCreate(2, sizeof(VoiceJob));
+  if (!gVoiceQueue) {
+    Serial.println("[VOICE] queue alloc fail");
+    return false;
+  }
+  if (xTaskCreatePinnedToCore(voiceTask, "voice", 4096, nullptr, 5, nullptr, 0) != pdPASS) {
+    Serial.println("[VOICE] task create fail");
+    vQueueDelete(gVoiceQueue);
+    gVoiceQueue = nullptr;
+    return false;
+  }
+  gVoiceReady = true;
+  Serial.printf("[VOICE] ready: BCLK=%d LRC=%d DOUT=%d (I2S init on first play), %d Hz u-law, clips=%d, %u bytes\n",
+                I2S_BCLK, I2S_LRC, I2S_DOUT, VOICE_SAMPLE_RATE, (int)V_COUNT, (unsigned)sizeof(VOICE_DATA));
+  return true;
 }
 
 // 中文数字读法片段: 0~10 单段; 11~99 -> 十/二十/二十五
@@ -1387,8 +1438,12 @@ static void speakWeather() {
 
   Serial.printf("[VOICE] speak: chime + date + weather(%s/%s) + battery(%d%%) -> %d clips\n",
                 wvalid ? wtext.c_str() : "--", wtemp.c_str(), batValid ? batPct : -1, n);
-  voicePlaySeq(seq, n);
-  gVoicePlaying = false;
+  if (n <= 0 || n > VOICE_SEQ_MAX) { gVoicePlaying = false; return; }
+  VoiceJob job;
+  job.n = (uint8_t)n;
+  memcpy(job.seq, seq, (size_t)n);
+  if (xQueueSend(gVoiceQueue, &job, 0) != pdTRUE) { gVoicePlaying = false; return; }
+  // 立即返回, 由独立语音任务播放 (不阻塞页面绘制/网页响应); gVoicePlaying 在播完后由任务清零
 }
 
 // 解析 "07:30,12:00" -> 分钟数组, 返回个数
@@ -2164,7 +2219,7 @@ static void handleSetup() {
 }
 
 // ============================ 系统信息 / 在线升级 (OTA) ============================
-static const char FW_VERSION[] = "2026.12.25.25";
+static const char FW_VERSION[] = "2026.12.25.26";
 #define OTA_REPO_OWNER "o364304975"
 #define OTA_REPO_NAME  "XY-GF"
 #define OTA_BRANCH     "main"
@@ -2872,6 +2927,11 @@ static void netTask(void* arg) {
 
 // ============================ setup / loop ============================
 void setup() {
+  // 上电最先做: 把 I2S 功放三根线拉低。启动早期它们处于高阻/strapping(GPIO0=BCLK) 状态,
+  // 浮空抖动会被功放放大成"电咔咔"的爆音; 拉低后功放输入固定, 直到首次播报才交给 I2S。
+  pinMode(I2S_DOUT, OUTPUT); digitalWrite(I2S_DOUT, LOW);
+  pinMode(I2S_BCLK, OUTPUT); digitalWrite(I2S_BCLK, LOW);
+  pinMode(I2S_LRC,  OUTPUT); digitalWrite(I2S_LRC,  LOW);
   Serial.begin(115200);
   delay(200);
   Serial.println("\n[BOOT] solar multi-device dashboard (up to 6 devices) + weather/voice");
