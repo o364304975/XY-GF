@@ -133,6 +133,8 @@ static int uiFbWidthPx(const char* s, int px, UiFontId fid) {
   return (int)((total + 8) >> 4);
 }
 
+static uint32_t uiFbGlyphAdv(UiFontId fid, uint16_t cp);
+
 static int uiTextW(UiFontId fid, const char* s) {
   const UiFontDef& f = UI_FONTS[fid];
   if (!uiFontHasAll(f, s) && uiFbCoversAll(s)) {
@@ -144,7 +146,12 @@ static int uiTextW(UiFontId fid, const char* s) {
   while (*s) {
     uint16_t cp = uiNextCp(s);
     const UiGlyph* g = uiFindGlyph(f, cp);
-    if (!g) g = uiFindGlyph(f, '?');
+    if (!g) {
+      // 主字库缺字: 逐字回退到点阵字库 (避免整串变 '?')
+      uint32_t fa = uiFbGlyphAdv(fid, cp);
+      if (fa) { total += fa; continue; }
+      g = uiFindGlyph(f, '?');
+    }
     if (g) total += g->adv;
   }
   return (int)((total + 8) >> 4);
@@ -205,6 +212,63 @@ static inline void uiBlitGlyph(const UiGlyph* g, uint16_t fg, int gx, int gy) {
       *cell = (uint16_t)((out >> 8) | (out << 8));
     }
   }
+}
+
+// 单个 16x16 点阵字按 16px 绘制 (左上角 px, top)
+static void uiDrawFb16Bits(const uint8_t* bits, uint16_t fg, int px, int top) {
+  for (int row = 0; row < 16; ++row) {
+    int yy = top + row;
+    if (yy < 0 || yy >= 480) continue;
+    uint16_t b = ((uint16_t)bits[row * 2] << 8) | bits[row * 2 + 1];
+    for (int col = 0; col < 16; ++col) if (b & (0x8000 >> col)) uiBlendPixel(px + col, yy, fg, 15);
+  }
+}
+
+// 单个 16x16 点阵字双线性放大到 px x px 绘制 (左上角 penX, top)
+static void uiDrawFbScaledBits(const uint8_t* bits, uint16_t fg, int penX, int top, int px) {
+  if (px < 1 || px > 48) return;
+  int xs0[48], xs1[48], xw0[48], xw1[48];
+  int ys0[48], ys1[48], yw0[48], yw1[48];
+  for (int d = 0; d < px; ++d) {
+    float s = (d + 0.5f) * 16.0f / px - 0.5f;
+    int i0 = (int)floorf(s);
+    int w1 = (int)((s - i0) * 64.0f + 0.5f);
+    if (w1 < 0) w1 = 0;
+    if (w1 > 64) w1 = 64;
+    int i1 = i0 + 1;
+    xs0[d] = i0 < 0 ? 0 : (i0 > 15 ? 15 : i0);
+    xs1[d] = i1 < 0 ? 0 : (i1 > 15 ? 15 : i1);
+    xw0[d] = 64 - w1; xw1[d] = w1;
+    ys0[d] = xs0[d]; ys1[d] = xs1[d]; yw0[d] = xw0[d]; yw1[d] = xw1[d];
+  }
+  for (int dy = 0; dy < px; ++dy) {
+    int yy = top + dy;
+    if (yy < gUiClipY0 || yy >= gUiClipY1) continue;
+    uint16_t b0 = ((uint16_t)bits[ys0[dy] * 2] << 8) | bits[ys0[dy] * 2 + 1];
+    uint16_t b1 = ((uint16_t)bits[ys1[dy] * 2] << 8) | bits[ys1[dy] * 2 + 1];
+    int wy0 = yw0[dy], wy1 = yw1[dy];
+    for (int dx = 0; dx < px; ++dx) {
+      int xx = penX + dx;
+      if (xx < gUiClipX0 || xx >= gUiClipX1) continue;
+      int wx0 = xw0[dx], wx1 = xw1[dx];
+      uint16_t m0 = (uint16_t)(0x8000 >> xs0[dx]);
+      uint16_t m1 = (uint16_t)(0x8000 >> xs1[dx]);
+      int topv = ((b0 & m0) ? wx0 : 0) + ((b0 & m1) ? wx1 : 0);
+      int botv = ((b1 & m0) ? wx0 : 0) + ((b1 & m1) ? wx1 : 0);
+      int v = topv * wy0 + botv * wy1;
+      if (!v) continue;
+      int alpha = (v * 15 + 2048) >> 12;
+      if (alpha > 0) uiBlendPixel(xx, yy, fg, (uint8_t)(alpha > 15 ? 15 : alpha));
+    }
+  }
+}
+
+// 主字库缺字时, 单字符回退到点阵字库的宽度 (1/16 px); 点阵也没有返回 0
+static uint32_t uiFbGlyphAdv(UiFontId fid, uint16_t cp) {
+  if (!uiFb16Bits(cp)) return 0;
+  const UiFontDef& f = UI_FONTS[fid];
+  if ((fid == UF20 || fid == UF24) && f.px > 16) return (uint32_t)f.px << 4;
+  return 16u << 4;
 }
 
 // 兜底绘制: 整串按 16px 点阵绘制 (汉字取点阵库, ASCII/符号取 UF16), 在目标字号的文本框内垂直居中
@@ -339,14 +403,18 @@ static void uiDrawText(UiFontId fid, uint16_t fg, const char* s, int x, int y, U
     }
     return;
   }
-  // 宽度 (1/16 px)
+  // 宽度 (1/16 px); 主字库缺字逐字按点阵回退宽度计算, 与 uiTextW 一致
   uint32_t total = 0;
   {
     const char* q = s;
     while (*q) {
       uint16_t cp = uiNextCp(q);
       const UiGlyph* g = uiFindGlyph(f, cp);
-      if (!g) g = uiFindGlyph(f, '?');
+      if (!g) {
+        uint32_t fa = uiFbGlyphAdv(fid, cp);
+        if (fa) { total += fa; continue; }
+        g = uiFindGlyph(f, '?');
+      }
       if (g) total += g->adv;
     }
   }
@@ -363,7 +431,25 @@ static void uiDrawText(UiFontId fid, uint16_t fg, const char* s, int x, int y, U
   while (*s) {
     uint16_t cp = uiNextCp(s);
     const UiGlyph* g = uiFindGlyph(f, cp);
-    if (!g) g = uiFindGlyph(f, '?');
+    if (g) {
+      uiBlitGlyph(g, fg, (int)((pen + 8) >> 4) + g->xo, baseline + g->yo);
+      pen += g->adv;
+      continue;
+    }
+    // 主字库缺字: 逐字回退点阵字库 (UF20/UF24 放大到目标字号, 其余 16px), 避免整串变 '?'
+    const uint8_t* bits = uiFb16Bits(cp);
+    if (bits) {
+      int gx = (int)((pen + 8) >> 4);
+      if ((fid == UF20 || fid == UF24) && f.px > 16) {
+        uiDrawFbScaledBits(bits, fg, gx, baseline - f.asc, (int)f.px);
+        pen += (int64_t)f.px * 16;
+      } else {
+        uiDrawFb16Bits(bits, fg, gx, baseline - f.asc + ((int)f.px - 16) / 2);
+        pen += 16 * 16;
+      }
+      continue;
+    }
+    g = uiFindGlyph(f, '?');
     if (!g) continue;
     uiBlitGlyph(g, fg, (int)((pen + 8) >> 4) + g->xo, baseline + g->yo);
     pen += g->adv;

@@ -18,7 +18,7 @@ FONT_PATH = r"C:\Windows\Fonts\msyhbd.ttc"
 SIZES = [("UF16", 16), ("UF20", 20), ("UF24", 24), ("UF30", 30), ("UF38", 38), ("UF52", 52), ("UF76", 76), ("UF88", 88), ("UF100", 100)]
 FULL_SIZES = {"UF16", "UF20", "UF24", "UF30", "UF38"}
 BIG_SIZES = {"UF52", "UF76", "UF88", "UF100"}
-GB_SIZES = set()   # 不内嵌 GB2312 全量字库(体积过大, 3MB 分区放不下); 动态中文靠 EXTRA + field_cn.h 语料
+GB_SIZES = {"UF20"}   # UF20 内嵌 GB2312 一级汉字 (弹窗正文用微软雅黑 20px 渲染任意预警文本)
 EXTRA_FILE = "field_cn.h"   # 设备字段名(会在屏幕上显示)也纳入语料
 
 ASCII = [chr(c) for c in range(0x20, 0x7F)]
@@ -45,6 +45,8 @@ EXTRA = (
     # 时光机 / 系统升级 / 各类单位与提示
     "初末昨前天昨 时区 版本 固件 升级 检测 重启 恢复 出厂 默认 超时 返回 界面 在线 自动 手动 本地 导入 上传"
     "已最新 检查 更新 下载 开始 完成 失败 原因 错误 状态 正常 未知 无预警 首要 污染 物 湿度 降水 月出 日落 日出"
+    # 常见二级字 (地名/预警正文用字, 不在 GB2312 一级点阵库里)
+    "胥鄞嵊岱缙婺黟歙濉埇砀亳涡泗沭盱眙邗睢甪溧滁枞"
 )
 
 CITY = (
@@ -170,6 +172,8 @@ def main():
             cs = set(ASCII) | set(SYMBOLS) | set(uf38_zh)
         else:
             cs = set(ASCII) | set(SYMBOLS) | corpus
+            if name in GB_SIZES:
+                cs |= set(gb)
             if name == "UF30":
                 cs |= set(CITY) | set("·") | set("（）()") | set(city_chars)
         charset[name] = sorted(cs, key=lambda c: ord(c))

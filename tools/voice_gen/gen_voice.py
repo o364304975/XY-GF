@@ -7,7 +7,7 @@ OUT_DIR = os.path.dirname(os.path.abspath(__file__))
 OUT_H = os.path.abspath(os.path.join(OUT_DIR, "..", "..", "firmware", "solar_display_jc8048w550", "voice_data.h"))
 VOICE = "zh-CN-XiaoxiaoNeural"
 RATE = "+8%"
-SR = 16000
+SR = 8000   # 8kHz u-law: 省一半 Flash 给 UF20 全量 GB2312 字库 (弹窗正文微软雅黑)
 
 # (C 枚举名, 文本)
 ITEMS = [

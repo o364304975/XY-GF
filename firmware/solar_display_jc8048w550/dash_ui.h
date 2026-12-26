@@ -1033,7 +1033,7 @@ static void wxPopBuild(int maxW) {
       meta += a.issued;
     }
     if (meta.length()) meta += " 发布";
-    if (meta.length()) wxPopPushLine(uiEllipsizeW(UF16, meta, maxW), UF16, U_MUT, 22, 0);
+    if (meta.length()) wxPopPushLine(uiEllipsizeW(UF20, meta, maxW), UF20, U_MUT, 26, 0);
     bool hasBody = false;
     if (a.desc.length()) {
       wxPopWrap(a.desc, bodyF, U_TEXT, maxW, bodyLH, 4);
