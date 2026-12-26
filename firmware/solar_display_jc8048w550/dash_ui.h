@@ -1,11 +1,12 @@
 /*
  * dash_ui.h — 5.0" 800x480 RGB 看板界面 (ESP32-S3 + ST7262 + GT911)
  *
- * 4 个页面 (左右滑动切换):
+ * 5 个页面 (左右滑动切换):
  *   0 总览    : 逆变一体机 + 电表
  *   1 电池组  : 最多 6 组电池 (2x2 / 3x2)
  *   2 天气    : 和风天气实况 + 未来三天
  *   3 万年历  : 月历 (含农历/节日标记) + 右侧节日倒计时
+ *   4 系统信息: 固件/编译时间/芯片/Flash/PSRAM/内存/程序占用/分区/Wi-Fi/MAC/SDK/运行时间
  * 全部文字使用内嵌的微软雅黑粗体点阵字库 (ui_font.h / ui_text.h), 字号按可用空间自动放大。
  */
 #ifndef DASH_UI_H
@@ -67,6 +68,7 @@ static const char TXT_UI_PAGE0[]    = "总览";
 static const char TXT_UI_PAGE1[]    = "电池组";
 static const char TXT_UI_PAGE2[]    = "天气";
 static const char TXT_UI_PAGE3[]    = "万年历";
+static const char TXT_UI_PAGE4[]    = "系统信息";
 static const char TXT_UI_SWIPE[]    = "左右滑动切换";
 static const char TXT_UI_UPDATED[]  = "更新于";
 
@@ -134,6 +136,26 @@ static const char TXT_WX_NODETAIL[] = "暂无详细预警内容";
 static const char TXT_WX_ALERTMORE[]= "另有";
 static const char TXT_WX_ALERTMORE2[]= "条预警，请前往气象平台查看";
 
+// 系统信息页文案 (与网页端「系统信息」同口径)
+static const char TXT_SYS_FW[]       = "固件版本";
+static const char TXT_SYS_BUILT[]    = "编译时间";
+static const char TXT_SYS_CHIP[]     = "主控芯片";
+static const char TXT_SYS_FLASH[]    = "Flash";
+static const char TXT_SYS_PSRAM[]    = "PSRAM";
+static const char TXT_SYS_HEAP[]     = "内部内存";
+static const char TXT_SYS_SKETCH[]   = "程序占用";
+static const char TXT_SYS_PART[]     = "分区";
+static const char TXT_SYS_WIFI[]     = "Wi-Fi / IP";
+static const char TXT_SYS_MAC[]      = "MAC";
+static const char TXT_SYS_SDK[]      = "SDK";
+static const char TXT_SYS_UPTIME[]   = "运行时间";
+static const char TXT_SYS_FREE[]     = "空闲";
+static const char TXT_SYS_MIN[]      = "最低";
+static const char TXT_SYS_WRITABLE[] = "还可写";
+static const char TXT_SYS_SPARE[]    = "备用";
+static const char TXT_SYS_NOCONN[]   = "未连接";
+static const char TXT_SYS_CORE[]     = "核";
+
 // 万年历文案
 static const char TXT_CAL_TITLE[]   = "万年历";
 static const char TXT_CAL_FEST[]    = "节日倒计时";
@@ -196,7 +218,7 @@ static uint8_t  gUiPage   = 0;
 static uint32_t gUiLastActMs = 0; // 最近一次触摸/切页时间 (其它界面超时返回默认界面用)
 static int      gCalYear  = 0;   // 万年历当前显示年月; 0 = 跟随今天 (可用「今天」按钮恢复)
 static int      gCalMonth = 0;
-static constexpr uint8_t UI_PAGES = 4;
+static constexpr uint8_t UI_PAGES = 5;
 static bool     gWxAlertOpen = false;   // 天气预警弹框是否打开
 static int      gWxAlertScroll = 0;     // 弹框正文滚动偏移 (px)
 
@@ -1526,12 +1548,89 @@ static void uiDrawCalendarPage() {
   uiDrawCalFestPanel();
 }
 
+// ============================ 第 4 页: 系统信息 ============================
+// 字段/格式与网页端「系统信息」保持同口径 (MB/KB 自动换算, 运行时间 HH:MM:SS)
+static String uiFmtSize(uint32_t b) {
+  char buf[24];
+  if (b >= 1048576UL)   snprintf(buf, sizeof(buf), "%.2f MB", (double)b / 1048576.0);
+  else if (b >= 1024UL) snprintf(buf, sizeof(buf), "%.1f KB", (double)b / 1024.0);
+  else                  snprintf(buf, sizeof(buf), "%u B", (unsigned)b);
+  return String(buf);
+}
+
+static String uiFmtUptime(uint32_t sec) {
+  uint32_t d = sec / 86400UL, h = (sec % 86400UL) / 3600UL, m = (sec % 3600UL) / 60UL, s = sec % 60UL;
+  char buf[32];
+  if (d) snprintf(buf, sizeof(buf), "%u%s %02u:%02u:%02u", (unsigned)d, TXT_UI_AGE_D, (unsigned)h, (unsigned)m, (unsigned)s);
+  else   snprintf(buf, sizeof(buf), "%02u:%02u:%02u", (unsigned)h, (unsigned)m, (unsigned)s);
+  return String(buf);
+}
+
+// 12 个信息卡: 两列 x 六行 (每张卡 = 标签 + 数值); 数值优先 24px, 放不下自动降 20/16px
+static void uiDrawSystemInfoPage() {
+  String vFw    = FW_VERSION;
+  String vBuilt = FW_BUILT;
+  String vChip  = String(ESP.getChipModel()) + " × " + String((unsigned)ESP.getChipCores()) + " " + TXT_SYS_CORE +
+                  " @ " + String((unsigned)ESP.getCpuFreqMHz()) + " MHz";
+  String vFlash = uiFmtSize((uint32_t)ESP.getFlashChipSize()) + " @ " +
+                  String((unsigned)(ESP.getFlashChipSpeed() / 1000000UL)) + " MHz";
+  String vPsram = uiFmtSize((uint32_t)ESP.getPsramSize()) + "（" + TXT_SYS_FREE + " " +
+                  uiFmtSize((uint32_t)ESP.getFreePsram()) + "）";
+  String vHeap  = uiFmtSize((uint32_t)ESP.getFreeHeap()) + "/" + uiFmtSize((uint32_t)ESP.getHeapSize()) +
+                  "(" + TXT_SYS_MIN + " " + uiFmtSize((uint32_t)ESP.getMinFreeHeap()) + ")";
+  String vSketch = uiFmtSize((uint32_t)ESP.getSketchSize()) + "（" + TXT_SYS_WRITABLE + " " +
+                   uiFmtSize((uint32_t)ESP.getFreeSketchSpace()) + "）";
+  const esp_partition_t* rp = esp_ota_get_running_partition();
+  const esp_partition_t* np = esp_ota_get_next_update_partition(nullptr);
+  String vPart = rp ? (String(rp->label) + " " + uiFmtSize((uint32_t)rp->size)) : String("-");
+  if (np) vPart += String(" → ") + TXT_SYS_SPARE + " " + String(np->label);
+  String vNet = (WiFi.status() == WL_CONNECTED)
+                  ? (WiFi.localIP().toString() + " · " + String(WiFi.RSSI()) + " dBm")
+                  : String(TXT_SYS_NOCONN);
+  String vMac = WiFi.macAddress();
+  String vSdk = ESP.getSdkVersion();
+  String vUp  = uiFmtUptime(millis() / 1000UL);
+
+  struct SysItem { const char* label; String val; };
+  SysItem items[12] = {
+    { TXT_SYS_FW,     vFw },
+    { TXT_SYS_BUILT,  vBuilt },
+    { TXT_SYS_CHIP,   vChip },
+    { TXT_SYS_FLASH,  vFlash },
+    { TXT_SYS_PSRAM,  vPsram },
+    { TXT_SYS_HEAP,   vHeap },
+    { TXT_SYS_SKETCH, vSketch },
+    { TXT_SYS_PART,   vPart },
+    { TXT_SYS_WIFI,   vNet },
+    { TXT_SYS_MAC,    vMac },
+    { TXT_SYS_SDK,    vSdk },
+    { TXT_SYS_UPTIME, vUp },
+  };
+
+  const int x0 = 10, y0 = 60, gapX = 10, gapY = 6, rows = 6;
+  const int cw = (UI_W - 20 - gapX) / 2;                 // 385
+  const int ch = (432 - y0 - gapY * (rows - 1)) / rows;  // 57
+  for (int i = 0; i < 12; ++i) {
+    int r = i / 2, c = i % 2;
+    int x = x0 + c * (cw + gapX), y = y0 + r * (ch + gapY);
+    canvas.fillRoundRect(x, y, cw, ch, 8, U_CARD);
+    canvas.drawRoundRect(x, y, cw, ch, 8, U_LINE);
+    uiText(UF16, U_MUT, items[i].label, x + 12, y + 15, UA_LEFT, UV_MID);
+    int maxW = cw - 24;
+    UiFontId vf = uiFitFont(items[i].val, maxW, 24, FIT_24_16, 3);
+    String vs = items[i].val;
+    if (uiTextW(vf, vs) > maxW) vs = uiEllipsizeW(vf, vs, maxW);
+    uiText(vf, U_TEXT, vs, x + 12, y + 40, UA_LEFT, UV_MID);
+  }
+}
+
 // ============================ 底部页码/提示 ============================
 static String uiPageName(uint8_t p) {
   if (p == 0) return String(TXT_UI_PAGE0);
   if (p == 1) return String(TXT_UI_PAGE1);
   if (p == 2) return String(TXT_UI_PAGE2);
-  return String(TXT_UI_PAGE3);
+  if (p == 3) return String(TXT_UI_PAGE3);
+  return String(TXT_UI_PAGE4);
 }
 
 static void uiDrawFooter() {
@@ -1617,7 +1716,8 @@ static void uiRender() {
   if (gUiPage == 0)      uiDrawOverviewPage();
   else if (gUiPage == 1) uiDrawBatteryPage();
   else if (gUiPage == 2) uiDrawWeatherPage();
-  else                   uiDrawCalendarPage();
+  else if (gUiPage == 3) uiDrawCalendarPage();
+  else                   uiDrawSystemInfoPage();
   uiDrawFooter();
   if (gUiPage == 2 && gWxAlertOpen) {
     if (gOtaUiActive || !wxView.valid || wxView.alertN == 0 || !wxView.alertTitle.length()) {

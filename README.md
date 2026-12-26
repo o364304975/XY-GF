@@ -25,6 +25,7 @@
   - 未来五天预报、天气预警（点击面板弹出完整预警内容与防御指南，弹框按内容自适应大小，右上角关闭，切页自动关闭）、天气指数、天文（日出 / 日落 / 月相 / 月出）
   - 时光机（昨日实况：天气 / 高低温 / 降水 / 湿度）
 - **看板第 4 屏 · 万年历**：公历 / 农历 / 节气 / 节日倒计时。
+- **看板第 5 屏 · 系统信息**：固件版本 / 编译时间 / 主控芯片 / Flash / PSRAM / 内部内存 / 程序占用 / 分区 / Wi-Fi IP 与信号 / MAC / SDK / 运行时间（两列六行卡片）。
 - **顶栏**：日期、星期、时间（按可用空间自动选 30/24/20px 微软雅黑），右侧在线设备数与更新时间。
 - **WEB 配置页**（设备 IP 的 80 端口）：
   - 设备管理 / 天气配置（城市搜索自动带经纬度）/ 显示与语音 / 默认界面与超时返回
@@ -38,7 +39,7 @@
 firmware/
   solar_display_jc8048w550/   固件源码（Arduino ESP32 core）
     solar_display_jc8048w550.ino  主程序（网络/天气/OTA/WEB/语音）
-    dash_ui.h                     800×480 界面绘制（看板/天气/万年历/顶栏）
+    dash_ui.h                     800×480 界面绘制（总览/电池组/天气/万年历/系统信息/顶栏）
     web_page.h                    内嵌 WEB 配置页（HTML/CSS/JS）
     ui_text.h / ui_font.h / ui_fb16.h  字库（微软雅黑 30px/16px，zlib 压缩存 Flash，启动解压到 PSRAM）
     miniz*.h/.c                   zlib 解压（符号重命名 wxtinfl_* 避免与 ROM 冲突）
@@ -97,7 +98,7 @@ esptool --chip esp32s3 -p COM19 -b 460800 write_flash 0x10000 firmware/release/s
 
 ```json
 {
-  "version": "V0.0.2",
+  "version": "V0.0.3",
   "file": "firmware/release/solar_display_jc8048w550_app.bin"
 }
 ```

@@ -1163,6 +1163,8 @@ static void pollWeather() {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
+static const char FW_VERSION[] = "V0.0.3";
+static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
 // ============================ 背光亮度 (LEDC PWM) ============================
@@ -2290,7 +2292,6 @@ static void handleSetup() {
 }
 
 // ============================ 系统信息 / 在线升级 (OTA) ============================
-static const char FW_VERSION[] = "V0.0.2";
 #define OTA_REPO_OWNER "o364304975"
 #define OTA_REPO_NAME  "XY-GF"
 #define OTA_BRANCH     "main"
@@ -2743,7 +2744,7 @@ static void handleOtaCheck() {
 static void handleSysInfo() {
   JsonDocument doc;
   doc["fw"]        = FW_VERSION;
-  doc["built"]     = String(__DATE__) + " " + __TIME__;
+  doc["built"]     = FW_BUILT;
   doc["chip"]      = ESP.getChipModel();
   doc["chiprev"]   = ESP.getChipRevision();
   doc["cores"]     = ESP.getChipCores();
