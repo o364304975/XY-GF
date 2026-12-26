@@ -241,11 +241,13 @@ struct WxIdx {                      // 天气指数 (如 穿衣指数 / 较冷)
   String name, cat;
 };
 #define WX_ALERT_MAX 6
-struct WxAlertInfo {                // 单条天气预警完整信息 (供弹框展示)
+struct WxAlertInfo {                // 单条天气预警完整信息 (供弹框展示 / 语音播报)
   String title;                     // 如 "寒潮蓝色预警"
   String color;                     // 颜色代码: blue / yellow / orange / red ...
+  String eventName;                 // 事件类型 (如 大风 / 寒潮), 语音按类型+颜色朗读
   String sender;                    // 发布单位
   String issued;                    // 发布时间 "MM-DD HH:MM"
+  time_t issuedEpoch = 0;           // 发布时间 (UTC 秒, 0=解析失败), 用于判断 5 小时内新预警
   String desc;                      // 预警详细描述
   String instr;                     // 防御指南
 };
@@ -915,6 +917,37 @@ static String wxColorCn(const String& c) {
   return "";
 }
 
+// 解析 ISO8601 时间 (如 2026-12-26T14:20+08:00) -> UTC epoch 秒; 解析失败返回 0
+static time_t wxParseIsoEpoch(const String& s) {
+  if (s.length() < 16) return 0;
+  struct tm tv = {};
+  tv.tm_year = s.substring(0, 4).toInt() - 1900;
+  tv.tm_mon  = s.substring(5, 7).toInt() - 1;
+  tv.tm_mday = s.substring(8, 10).toInt();
+  tv.tm_hour = s.substring(11, 13).toInt();
+  tv.tm_min  = s.substring(14, 16).toInt();
+  tv.tm_sec  = (s.length() >= 19 && s[16] == ':') ? s.substring(17, 19).toInt() : 0;
+  if (tv.tm_mon < 0 || tv.tm_mon > 11 || tv.tm_mday < 1 || tv.tm_mday > 31) return 0;
+  // 自己算 UTC epoch (days-from-civil), 不依赖 timegm
+  int y = tv.tm_year + 1900, m = tv.tm_mon + 1, d = tv.tm_mday;
+  y -= (m <= 2);
+  int era = (y >= 0 ? y : y - 399) / 400;
+  unsigned yoe = (unsigned)(y - era * 400);
+  unsigned doy = (153u * (unsigned)(m + (m > 2 ? -3 : 9)) + 2u) / 5u + (unsigned)d - 1u;
+  unsigned doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+  long long days = (long long)era * 146097LL + (long long)doe - 719468LL;
+  time_t t = (time_t)(days * 86400LL + (long long)tv.tm_hour * 3600LL + (long long)tv.tm_min * 60LL + tv.tm_sec);
+  int p = s.indexOf('+', 16);
+  int sign = 1;
+  if (p < 0) { p = s.indexOf('-', 16); sign = -1; }
+  if (p > 0 && s.length() >= (unsigned)(p + 6)) {
+    int oh = s.substring(p + 1, p + 3).toInt();
+    int om = s.substring(p + 4, p + 6).toInt();
+    t -= (time_t)sign * (oh * 3600 + om * 60);
+  }
+  return t;
+}
+
 // 拉取天气: 成功更新 wxView; 失败写入 wxView.error (valid=false)
 // 数据项: 实况 / 未来三天 / 分钟降水 / 空气质量 / 天气预警 / 天气指数 / 天文 / 时光机(昨日实况)
 static void pollWeather() {
@@ -1086,8 +1119,10 @@ static void pollWeather() {
           WxAlertInfo& ai = w.alerts[w.alertN++];
           ai.title = title;
           ai.color = col;
+          ai.eventName = ev;
           ai.sender = sender;
           ai.issued = issued;
+          ai.issuedEpoch = wxParseIsoEpoch(issuedRaw);
           ai.desc = a["description"] | "";
           ai.instr = a["instruction"] | "";
           wxTrimUtf8(ai.desc, 1200);
@@ -1163,7 +1198,7 @@ static void pollWeather() {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.4";
+static const char FW_VERSION[] = "V0.0.5";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -1401,23 +1436,77 @@ static uint8_t voiceCondId(const String& text) {
   return V_C_36;   // 未知
 }
 
-// 播报: 叮咚 -> 今天是X月X日 星期X -> 天气XX -> 温度X度 -> 剩余电量百分之X (报总览页的「电池容量」)
+// 预警事件类型 -> 语音片段 (常见类型单独合成; 其余用 "气象预警" 兜底; 复用已有的天气状况片段节省 Flash)
+static uint8_t voiceAlertEventId(const String& ev) {
+  if (ev == "台风")     return (uint8_t)V_ALERT_E_TAIFENG;
+  if (ev == "暴雨")     return (uint8_t)V_C_13;
+  if (ev == "暴雪")     return (uint8_t)V_C_21;
+  if (ev == "寒潮")     return (uint8_t)V_ALERT_E_HANCHAO;
+  if (ev == "大风")     return (uint8_t)V_C_30;
+  if (ev == "沙尘暴")   return (uint8_t)V_C_25;
+  if (ev == "高温")     return (uint8_t)V_ALERT_E_GAOWEN;
+  if (ev == "干旱")     return (uint8_t)V_ALERT_E_GANHAN;
+  if (ev == "雷电")     return (uint8_t)V_ALERT_E_LEIDIAN;
+  if (ev == "冰雹")     return (uint8_t)V_ALERT_E_BINGBAO;
+  if (ev == "霜冻")     return (uint8_t)V_ALERT_E_SHUANGDONG;
+  if (ev == "大雾")     return (uint8_t)V_ALERT_E_DAWU;
+  if (ev == "霾")       return (uint8_t)V_C_28;
+  if (ev == "道路结冰") return (uint8_t)V_ALERT_E_LUJIEBING;
+  if (ev == "雷雨大风") return (uint8_t)V_ALERT_E_LEIYUDAFENG;
+  if (ev == "强对流")   return (uint8_t)V_ALERT_E_QIANGDUILIU;
+  if (ev == "森林火险") return (uint8_t)V_ALERT_E_SENLINGHUOXIAN;
+  if (ev == "重污染")   return (uint8_t)V_ALERT_E_ZHONGWURAN;
+  if (ev == "海上大风") return (uint8_t)V_ALERT_E_HAISHANGDAFENG;
+  return (uint8_t)V_ALERT_WEATHER;
+}
+static uint8_t voiceAlertColorId(const String& c) {
+  if (c == "blue")   return (uint8_t)V_ALERT_C_BLUE;
+  if (c == "yellow") return (uint8_t)V_ALERT_C_YELLOW;
+  if (c == "orange") return (uint8_t)V_ALERT_C_ORANGE;
+  if (c == "red")    return (uint8_t)V_ALERT_C_RED;
+  if (c == "white")  return (uint8_t)V_ALERT_C_WHITE;
+  if (c == "black")  return (uint8_t)V_ALERT_C_BLACK;
+  return 255;
+}
+
+// 播报: 叮咚 -> 今天是X月X日 星期X -> 天气XX -> 温度X度 -> (5 小时内发布的预警: 如 大风橙色预警) -> 剩余电量百分之X
+static constexpr long VOICE_ALERT_FRESH_SEC = 5L * 3600L;   // 仅播报发布 5 小时内的预警
 static void speakWeather() {
   if (!gVoiceReady || gVoicePlaying) return;
   gVoicePlaying = true;
   String wtext, wtemp;
   bool wvalid = false;
+  // 5 小时内发布的预警 (最多播报 2 条, 同一标题去重)
+  String aEv[2], aCol[2], aTitle[2];
+  int aN = 0;
+  time_t nowT = time(nullptr);
   if (gDataMux) xSemaphoreTake(gDataMux, portMAX_DELAY);
   wvalid = wxView.valid;
   wtext = wxView.text;
   wtemp = wxView.temp;
+  if (wxView.valid && nowT > 1700000000) {
+    int nA = wxView.alertN > WX_ALERT_MAX ? WX_ALERT_MAX : (int)wxView.alertN;
+    for (int i = 0; i < nA && aN < 2; ++i) {
+      const WxAlertInfo& al = wxView.alerts[i];
+      if (al.issuedEpoch <= 0) continue;
+      long age = (long)(nowT - al.issuedEpoch);
+      if (age < -120 || age > VOICE_ALERT_FRESH_SEC) continue;    // 仅 5 小时内新发布的预警
+      bool dup = false;
+      for (int k = 0; k < aN; ++k) if (aTitle[k] == al.title) { dup = true; break; }
+      if (dup) continue;
+      aEv[aN] = al.eventName;
+      aCol[aN] = al.color;
+      aTitle[aN] = al.title;
+      ++aN;
+    }
+  }
   if (gDataMux) xSemaphoreGive(gDataMux);
 
   uint8_t seq[48];
   int n = 0;
   seq[n++] = (uint8_t)V_DINGDONG;
 
-  time_t t = time(nullptr);
+  time_t t = nowT;
   if (t > 1700000000) {
     struct tm tv = {};
     localtime_r(&t, &tv);
@@ -1444,6 +1533,17 @@ static void speakWeather() {
     }
   } else {
     seq[n++] = (uint8_t)V_NO_DATA;
+  }
+
+  // 预警播报: 温度后面紧接着念 5 小时内发布的预警 (如 "大风橙色预警")
+  for (int k = 0; k < aN; ++k) {
+    uint8_t evId = voiceAlertEventId(aEv[k]);
+    seq[n++] = evId;
+    if (evId != (uint8_t)V_ALERT_WEATHER) {          // 已知事件: 事件 + 颜色 + "预警"; 未知事件: "气象预警"
+      uint8_t cId = voiceAlertColorId(aCol[k]);
+      if (cId != 255) seq[n++] = cId;
+      seq[n++] = (uint8_t)V_ALERT;
+    }
   }
 
   // 剩余电量: 取总览页「逆变一体机」面板里的大号「电池容量」数值 (batteryCapacity), 与其他面板显示口径一致
@@ -1478,8 +1578,8 @@ static void speakWeather() {
     seq[n++] = (uint8_t)V_NO_BAT;
   }
 
-  Serial.printf("[VOICE] speak: chime + date + weather(%s/%s) + battery(%d%%) -> %d clips\n",
-                wvalid ? wtext.c_str() : "--", wtemp.c_str(), batValid ? batPct : -1, n);
+  Serial.printf("[VOICE] speak: chime + date + weather(%s/%s) + alert(%d:%s) + battery(%d%%) -> %d clips\n",
+                wvalid ? wtext.c_str() : "--", wtemp.c_str(), aN, aN ? aTitle[0].c_str() : "-", batValid ? batPct : -1, n);
   if (n <= 0 || n > VOICE_SEQ_MAX) { gVoicePlaying = false; return; }
   VoiceJob job;
   job.n = (uint8_t)n;
@@ -1536,8 +1636,6 @@ static uint8_t gTpAddr = 0;
 static bool    gTpDown = false, gTpSwiped = false;
 static uint16_t gTpX0 = 0, gTpY0 = 0, gTpLX = 0, gTpLY = 0;
 static uint32_t gTpDownMs = 0, gTpSampleMs = 0, gTpCooldownUntil = 0;
-static bool     gTpPopScroll = false;   // 本次手势正在拖动天气预警弹框正文
-static uint16_t gTpPopLastY = 0;
 
 static bool tpProbe(uint8_t addr) {
   Wire.beginTransmission(addr);
@@ -1620,9 +1718,8 @@ static void touchPoll() {
 
   if (n > 0) {
     if (!gTpDown) {
-      gTpDown = true; gTpSwiped = false; gTpPopScroll = false;
+      gTpDown = true; gTpSwiped = false;
       gTpX0 = gTpLX = x; gTpY0 = gTpLY = y;
-      gTpPopLastY = y;
       gTpDownMs = now;
       // 万年历 [‹] [今天] [›]: 手指按下即响应 (不必等抬手, 消除按住时长和抬手延迟);
       // 本次触摸已被消费 -> 标记 gTpSwiped, 之后的移动/抬手不再触发滑动或二次点击。
@@ -1633,18 +1730,6 @@ static void touchPoll() {
         gTpCooldownUntil = now + TP_CAL_COOLDOWN;
       }
     } else {
-      // 天气预警弹框打开时: 上下拖动滚动正文 (横向滑动仍可翻页, 切页时弹框自动关闭)
-      if (gUiScreen == UI_SCR_DASH && uiWxPopupOpen() && (gTpPopScroll || !gTpSwiped) &&
-          (int32_t)(now - gTpCooldownUntil) >= 0) {
-        int tdx = (int)x - (int)gTpX0, tdy = (int)y - (int)gTpY0;
-        if (gTpPopScroll || (abs(tdy) > 6 && abs(tdy) > abs(tdx))) {
-          gTpPopScroll = true;
-          gTpSwiped = true;                 // 本次手势作为滚动消费, 抬手不再触发点击/翻页
-          int step = (int)gTpPopLastY - (int)y;   // 手指上滑(step>0) -> 正文向下滚动
-          if (step != 0 && uiWxPopupScrollBy(step)) uiWxPopupScrollRedraw();
-        }
-      }
-      gTpPopLastY = y;
       gTpLX = x; gTpLY = y;
       if (!gTpSwiped && (int32_t)(now - gTpCooldownUntil) >= 0) {
         int dx = (int)x - (int)gTpX0, dy = (int)y - (int)gTpY0;
@@ -1676,6 +1761,12 @@ static void touchPoll() {
           if (uiWxPopupCloseHit(gTpLX, gTpLY)) {
             Serial.println("[TP] wx alert popup -> close");
             uiWxPopupClose();
+          } else if (uiWxPopupPrevHit(gTpLX, gTpLY)) {
+            Serial.println("[TP] wx alert popup -> prev page");
+            uiWxPopupPrevPage();
+          } else if (uiWxPopupNextHit(gTpLX, gTpLY)) {
+            Serial.println("[TP] wx alert popup -> next page");
+            uiWxPopupNextPage();
           } else if (uiWxPopupContains(gTpLX, gTpLY)) {
             // 点击弹框内部只算正在操作, 不误关闭
           } else if (gTpLY >= UI_H - 36) {
@@ -2867,15 +2958,16 @@ static void handleScreen() {
       if (p >= UI_PAGES) p = UI_PAGES - 1;
       gUiPage = (uint8_t)p;
     }
-    // 调试: ?view=alert 打开天气预警弹框 (可带 &scroll=N 查看滚动位置), ?view=normal 关闭
+    // 调试: ?view=alert 打开天气预警弹框 (可带 &apage=N 查看第 N 页), ?view=normal 关闭
     if (view == "alert") {
       if (gUiPage == 2 && wxView.alertN > 0) {
         gWxAlertOpen = true;
-        gWxAlertScroll = server.hasArg("scroll") ? server.arg("scroll").toInt() : 0;
+        gWxAlertPage = server.hasArg("apage") ? server.arg("apage").toInt() : 0;
+        if (gWxAlertPage < 0) gWxAlertPage = 0;
       }
     } else if (view == "normal") {
       gWxAlertOpen = false;
-      gWxAlertScroll = 0;
+      gWxAlertPage = 0;
       wxPopClear();
     }
     uiRender();

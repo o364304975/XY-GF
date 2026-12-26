@@ -135,6 +135,8 @@ static const char TXT_WX_GUIDE[]    = "防御指南";
 static const char TXT_WX_NODETAIL[] = "暂无详细预警内容";
 static const char TXT_WX_ALERTMORE[]= "另有";
 static const char TXT_WX_ALERTMORE2[]= "条预警，请前往气象平台查看";
+static const char TXT_WX_PREV[]     = "上一页";
+static const char TXT_WX_NEXT[]     = "下一页";
 
 // 系统信息页文案 (与网页端「系统信息」同口径)
 static const char TXT_SYS_FW[]       = "固件版本";
@@ -221,7 +223,7 @@ static int      gCalYear  = 0;   // 万年历当前显示年月; 0 = 跟随今�
 static int      gCalMonth = 0;
 static constexpr uint8_t UI_PAGES = 5;
 static bool     gWxAlertOpen = false;   // 天气预警弹框是否打开
-static int      gWxAlertScroll = 0;     // 弹框正文滚动偏移 (px)
+static int      gWxAlertPage = 0;       // 预警弹框当前页码 (0 起, 内容超一页时分页显示)
 
 // ---- 升级进度遮罩 (由 loop 更新快照; 绘制时叠加在画面中央) ----
 static bool    gOtaUiActive = false;   // 是否正在显示升级遮罩
@@ -898,6 +900,9 @@ static constexpr int WXP_MAX_BOX_H = 380;                                // 顶�
 static constexpr int WXP_MAX_BODY_H = WXP_MAX_BOX_H - WXP_BODY_TOP - WXP_PAD_BOT;
 static constexpr int WXP_WRAP_W = 640;
 static constexpr int WXP_CLOSE_S = 34;
+static constexpr int WXP_FOOT_H = 46;                                    // 多页时底部翻页栏高度 (间隔8 + 按钮32 + 底边6)
+static constexpr int WXP_BTN_W = 88, WXP_BTN_H = 32, WXP_BTN_GAP = 8;
+static constexpr int WXP_MAX_PAGES = 24;
 
 struct WxPopLine {
   String   text;
@@ -918,8 +923,15 @@ struct WxPopLayout {
   int textX = 0, bodyY = 0, textW = 0, bodyH = 0;
   int contentH = 0;
   int closeX = 0, closeY = 0, closeS = WXP_CLOSE_S;
-  bool canScroll = false;
+  bool pager = false;
+  int pages = 1;
+  int btnY = 0, prevX = 0, nextX = 0;
 };
+// 分页信息: 第 p 页包含行 [start, end), 页内顶部对应的内容 y 坐标 baseY
+static int gWxPageStart[WXP_MAX_PAGES];
+static int gWxPageEnd[WXP_MAX_PAGES];
+static int gWxPageBaseY[WXP_MAX_PAGES];
+static int gWxPageCount = 0;
 
 static void wxPopPushLine(const String& s, UiFontId fid, uint16_t col, int lh, int gap, bool divider = false) {
   if (gap > 0) gWxPopContentH += gap;
@@ -989,6 +1001,7 @@ static void wxPopClear() {
   gWxPopContentH = 0;
   gWxPopMaxW = 0;
   gWxPopOverflow = false;
+  gWxPageCount = 0;
 }
 
 // 把当前预警内容排成行 (标题/发布信息/描述/防御指南), 供绘制与触摸命中复用
@@ -1038,19 +1051,55 @@ static void wxPopBuild(int maxW) {
   }
 }
 
-// 根据内容多少计算弹框大小 (内容少则框小, 内容多则框大, 超出最大高度时启用滚动)
+// 根据内容多少计算弹框大小 (内容少则框小, 内容多则框大); 超过一页高度时分页, 底部显示 上一页/下一页
 static void wxPopLayout(WxPopLayout& L) {
   wxPopBuild(WXP_WRAP_W);
   int contentH = gWxPopContentH;
   int maxW = gWxPopMaxW;
-  bool canScroll = contentH > WXP_MAX_BODY_H;
-  int visibleH = canScroll ? WXP_MAX_BODY_H : contentH;
+  int n = gWxPopN;
+  bool pager = false;
+  int pageMaxH = contentH;
+
+  if (contentH > WXP_MAX_BODY_H && n > 0) {
+    int pageCap = WXP_MAX_BODY_H - WXP_FOOT_H;          // 每页正文最大高度
+    int i = 0;
+    pageMaxH = 0;
+    while (i < n && gWxPageCount < WXP_MAX_PAGES) {
+      int baseY = (int)gWxPopLines[i].y;
+      int j = i, lastY = baseY;
+      while (j < n && (int)gWxPopLines[j].y + (int)gWxPopLines[j].h - baseY <= pageCap) {
+        lastY = (int)gWxPopLines[j].y + (int)gWxPopLines[j].h;
+        ++j;
+      }
+      if (j == i) { j = i + 1; lastY = (int)gWxPopLines[i].y + (int)gWxPopLines[i].h; }   // 单行超高兜底
+      gWxPageStart[gWxPageCount] = i;
+      gWxPageEnd[gWxPageCount] = j;
+      gWxPageBaseY[gWxPageCount] = baseY;
+      int ph = lastY - baseY;
+      if (ph > pageMaxH) pageMaxH = ph;
+      ++gWxPageCount;
+      i = j;
+    }
+    if (gWxPageCount == 0) {
+      gWxPageCount = 1;
+      gWxPageStart[0] = 0; gWxPageEnd[0] = n; gWxPageBaseY[0] = 0;
+      pageMaxH = contentH;
+    }
+    pager = (gWxPageCount > 1);
+  } else {
+    gWxPageCount = 1;
+    gWxPageStart[0] = 0;
+    gWxPageEnd[0] = n;
+    gWxPageBaseY[0] = 0;
+    pageMaxH = contentH;
+  }
+
+  int visibleH = pager ? pageMaxH : contentH;
   if (visibleH < 44) visibleH = 44;
-  int scrollW = canScroll ? 14 : 0;
-  int boxW = maxW + WXP_PAD_L + WXP_PAD_R + scrollW;
+  int boxW = maxW + WXP_PAD_L + WXP_PAD_R;
   if (boxW < 320) boxW = 320;
   if (boxW > WXP_MAX_BOX_W) boxW = WXP_MAX_BOX_W;
-  int boxH = WXP_BODY_TOP + visibleH + WXP_PAD_BOT;
+  int boxH = WXP_BODY_TOP + visibleH + (pager ? WXP_FOOT_H : WXP_PAD_BOT);
   if (boxH < 130) boxH = 130;
   if (boxH > WXP_MAX_BOX_H) boxH = WXP_MAX_BOX_H;
   L.boxW = boxW; L.boxH = boxH;
@@ -1058,10 +1107,14 @@ static void wxPopLayout(WxPopLayout& L) {
   L.boxY = 52 + (404 - boxH) / 2;
   L.textX = L.boxX + WXP_PAD_L;
   L.bodyY = L.boxY + WXP_BODY_TOP;
-  L.textW = boxW - WXP_PAD_L - WXP_PAD_R - scrollW;
+  L.textW = boxW - WXP_PAD_L - WXP_PAD_R;
   L.bodyH = visibleH;
   L.contentH = contentH;
-  L.canScroll = canScroll;
+  L.pager = pager;
+  L.pages = gWxPageCount;
+  L.btnY = L.bodyY + visibleH + 8;
+  L.nextX = L.boxX + boxW - 16 - WXP_BTN_W;
+  L.prevX = L.nextX - WXP_BTN_GAP - WXP_BTN_W;
   L.closeS = WXP_CLOSE_S;
   L.closeX = L.boxX + boxW - 12 - WXP_CLOSE_S;
   L.closeY = L.boxY + 6;
@@ -1082,17 +1135,37 @@ static bool uiWxPopupContains(int px, int py) {
   WxPopLayout L; wxPopLayout(L);
   return px >= L.boxX && px <= L.boxX + L.boxW && py >= L.boxY && py <= L.boxY + L.boxH;
 }
-static int uiWxPopupScrollBy(int dy) {
-  if (!uiWxPopupOpen()) return 0;
+// 翻页按钮点击命中 (仅多页时有效; 首/末页按钮置灰, 点击不关闭弹框)
+static bool uiWxPopupPrevHit(int px, int py) {
+  if (!uiWxPopupOpen()) return false;
   WxPopLayout L; wxPopLayout(L);
-  int maxS = L.contentH - L.bodyH;
-  if (maxS < 0) maxS = 0;
-  int ns = gWxAlertScroll + dy;
-  if (ns < 0) ns = 0;
-  if (ns > maxS) ns = maxS;
-  if (ns == gWxAlertScroll) return 0;
-  gWxAlertScroll = ns;
-  return 1;
+  if (!L.pager) return false;
+  return px >= L.prevX - 4 && px <= L.prevX + WXP_BTN_W + 4 &&
+         py >= L.btnY - 4 && py <= L.btnY + WXP_BTN_H + 4;
+}
+static bool uiWxPopupNextHit(int px, int py) {
+  if (!uiWxPopupOpen()) return false;
+  WxPopLayout L; wxPopLayout(L);
+  if (!L.pager) return false;
+  return px >= L.nextX - 4 && px <= L.nextX + WXP_BTN_W + 4 &&
+         py >= L.btnY - 4 && py <= L.btnY + WXP_BTN_H + 4;
+}
+static void uiWxPopupPrevPage() {
+  if (!uiWxPopupOpen()) return;
+  WxPopLayout L; wxPopLayout(L);
+  if (gWxAlertPage <= 0) return;
+  if (gWxAlertPage >= L.pages) gWxAlertPage = L.pages - 1;
+  gWxAlertPage--;
+  gUiLastActMs = millis();
+  uiRender();
+}
+static void uiWxPopupNextPage() {
+  if (!uiWxPopupOpen()) return;
+  WxPopLayout L; wxPopLayout(L);
+  if (gWxAlertPage + 1 >= L.pages) return;
+  gWxAlertPage++;
+  gUiLastActMs = millis();
+  uiRender();
 }
 static void uiWxPopupOpenEvent() {
   if (!gUiReady || gUiScreen != UI_SCR_DASH || gUiPage != 2 || gOtaUiActive) return;
@@ -1100,13 +1173,13 @@ static void uiWxPopupOpenEvent() {
   if (gWxAlertOpen) return;
   gUiLastActMs = millis();
   gWxAlertOpen = true;
-  gWxAlertScroll = 0;
+  gWxAlertPage = 0;
   uiRender();
 }
 static void uiWxPopupClose() {
   if (!gWxAlertOpen) return;
   gWxAlertOpen = false;
-  gWxAlertScroll = 0;
+  gWxAlertPage = 0;
   wxPopClear();
   gUiLastActMs = millis();
   uiRender();
@@ -1302,41 +1375,52 @@ static void uiDrawWeatherPage() {
   }
 }
 
-// 弹框正文 + 滚动条 (调用前已按 gWxAlertScroll 裁好可见范围)
+// 弹框正文 (只绘制当前页的行, 裁剪在正文区域内)
 static void uiDrawWxPopBody(const WxPopLayout& L) {
+  int pg = gWxAlertPage;
+  if (pg < 0) pg = 0;
+  if (pg >= gWxPageCount) pg = gWxPageCount - 1;
+  int i0 = gWxPageStart[pg], i1 = gWxPageEnd[pg], baseY = gWxPageBaseY[pg];
   uiSetClip(L.textX, L.bodyY, L.textW, L.bodyH);
-  for (int i = 0; i < gWxPopN; ++i) {
+  for (int i = i0; i < i1; ++i) {
     const WxPopLine& ln = gWxPopLines[i];
-    int ly = L.bodyY + ln.y - gWxAlertScroll;
+    int ly = L.bodyY + (int)ln.y - baseY;
     if (ly + ln.h < L.bodyY || ly > L.bodyY + L.bodyH) continue;
     if (ln.divider) {
-      if (ly >= L.bodyY && ly < L.bodyY + L.bodyH)
-        canvas.fillRect(L.textX + 4, ly + ln.h / 2, L.textW - 8, 1, U_LINE);
+      if (i > i0) canvas.fillRect(L.textX + 4, ly + ln.h / 2, L.textW - 8, 1, U_LINE);
     } else if (ln.text.length()) {
       uiText(ln.font, ln.color, ln.text, L.textX, ly, UA_LEFT, UV_TOP);
     }
   }
   uiResetClip();
-  if (L.canScroll && L.contentH > L.bodyH) {
-    int sx = L.boxX + L.boxW - 11, sy = L.bodyY, sh = L.bodyH;
-    canvas.fillRoundRect(sx, sy, 4, sh, 2, U_IN);
-    int thumbH = (int)((long)sh * sh / L.contentH);
-    if (thumbH < 18) thumbH = 18;
-    int maxS = L.contentH - sh;
-    int ty = sy + (int)((long)(sh - thumbH) * gWxAlertScroll / maxS);
-    canvas.fillRoundRect(sx, ty, 4, thumbH, 2, U_ACC);
-  }
 }
 
-// 天气预警弹框: 居中卡片, 根据内容多少调整宽高, 右上角关闭按钮, 内容过长时支持上下拖动查看
+// 弹框底部翻页栏: 左侧页码, 右侧 上一页 / 下一页 按钮
+static void uiDrawWxPager(const WxPopLayout& L) {
+  if (!L.pager) return;
+  int pg = gWxAlertPage;
+  if (pg < 0) pg = 0;
+  if (pg >= L.pages) pg = L.pages - 1;
+  canvas.fillRect(L.boxX + 16, L.btnY - 6, L.boxW - 32, 1, U_LINE);
+  char buf[28];
+  snprintf(buf, sizeof(buf), "第 %d/%d 页", pg + 1, L.pages);
+  uiText(UF16, U_MUT, buf, L.boxX + 20, L.btnY + WXP_BTN_H / 2, UA_LEFT, UV_MID);
+  bool pEn = pg > 0, nEn = pg + 1 < L.pages;
+  canvas.fillRoundRect(L.prevX, L.btnY, WXP_BTN_W, WXP_BTN_H, 8, U_IN);
+  canvas.drawRoundRect(L.prevX, L.btnY, WXP_BTN_W, WXP_BTN_H, 8, U_LINE);
+  uiText(UF20, pEn ? U_ACC : U_DIM, TXT_WX_PREV, L.prevX + WXP_BTN_W / 2, L.btnY + WXP_BTN_H / 2, UA_CENTER, UV_MID);
+  canvas.fillRoundRect(L.nextX, L.btnY, WXP_BTN_W, WXP_BTN_H, 8, U_IN);
+  canvas.drawRoundRect(L.nextX, L.btnY, WXP_BTN_W, WXP_BTN_H, 8, U_LINE);
+  uiText(UF20, nEn ? U_ACC : U_DIM, TXT_WX_NEXT, L.nextX + WXP_BTN_W / 2, L.btnY + WXP_BTN_H / 2, UA_CENTER, UV_MID);
+}
+
+// 天气预警弹框: 居中卡片, 根据内容多少调整宽高, 右上角关闭按钮; 内容超过一页时用底部 上一页/下一页 翻页
 static void uiDrawWxAlertPopup() {
   if (!gWxAlertOpen || gUiPage != 2 || !wxView.valid || wxView.alertN == 0) return;
   WxPopLayout L;
   wxPopLayout(L);
-  int maxScroll = L.contentH - L.bodyH;
-  if (maxScroll < 0) maxScroll = 0;
-  if (gWxAlertScroll > maxScroll) gWxAlertScroll = maxScroll;
-  if (gWxAlertScroll < 0) gWxAlertScroll = 0;
+  if (gWxAlertPage < 0) gWxAlertPage = 0;
+  if (gWxAlertPage >= L.pages) gWxAlertPage = L.pages - 1;
 
   int bx = L.boxX, by = L.boxY, bw = L.boxW, bh = L.boxH;
   uint16_t ac = uiAlertColor(wxView.alerts[0].color);
@@ -1357,20 +1441,7 @@ static void uiDrawWxAlertPopup() {
   }
 
   uiDrawWxPopBody(L);
-}
-
-// 弹框滚动时只重绘正文区域 (弹框边框/标题栏保持不动), 然后再整屏刷出, 避免整页重绘卡顿
-static void uiWxPopupScrollRedraw() {
-  if (!uiWxPopupOpen()) return;
-  WxPopLayout L;
-  wxPopLayout(L);
-  int maxScroll = L.contentH - L.bodyH;
-  if (maxScroll < 0) maxScroll = 0;
-  if (gWxAlertScroll > maxScroll) gWxAlertScroll = maxScroll;
-  if (gWxAlertScroll < 0) gWxAlertScroll = 0;
-  canvas.fillRect(L.boxX + 12, L.bodyY - 2, L.boxW - 24, L.bodyH + 4, U_CARD);
-  uiDrawWxPopBody(L);
-  flushCanvas();
+  uiDrawWxPager(L);
 }
 
 // ============================ 第 3 页: 万年历 ============================
@@ -1762,13 +1833,13 @@ static void uiRender() {
   if (gUiPage == 2 && gWxAlertOpen) {
     if (gOtaUiActive || !wxView.valid || wxView.alertN == 0 || !wxView.alertTitle.length()) {
       gWxAlertOpen = false;                 // 数据失效/进入升级: 自动关闭弹框
-      gWxAlertScroll = 0;
+      gWxAlertPage = 0;
       wxPopClear();
     } else {
       uiDrawWxAlertPopup();                 // 天气预警弹框叠加在天气页之上
     }
   } else if (gUiPage != 2) {
-    if (gWxAlertOpen) { gWxAlertOpen = false; gWxAlertScroll = 0; wxPopClear(); }   // 离开天气页自动关闭弹框
+    if (gWxAlertOpen) { gWxAlertOpen = false; gWxAlertPage = 0; wxPopClear(); }   // 离开天气页自动关闭弹框
   }
   if (gOtaUiActive) uiDrawOtaOverlay();     // 升级中: 叠加进度卡片
   if (gDataMux) xSemaphoreGive(gDataMux);
@@ -1805,7 +1876,7 @@ static void uiSetPage(uint8_t p) {
   if (p >= UI_PAGES) p = UI_PAGES - 1;
   uiMarkActivity();
   bool hadPopup = gWxAlertOpen;
-  if (hadPopup) { gWxAlertOpen = false; gWxAlertScroll = 0; wxPopClear(); }   // 切换页面时自动关闭预警弹框
+  if (hadPopup) { gWxAlertOpen = false; gWxAlertPage = 0; wxPopClear(); }   // 切换页面时自动关闭预警弹框
   if (p == gUiPage) {
     if (hadPopup) uiRender();
     return;

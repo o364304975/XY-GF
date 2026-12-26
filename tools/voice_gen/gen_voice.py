@@ -28,6 +28,17 @@ ITEMS = [
     ("V_PERCENT", "百分之"),
     ("V_HUNDRED", "百"),
     ("V_NO_BAT", "暂时无法获取电量数据"),
+    # ---- 天气预警播报 (事件 + 颜色 + 预警; 暴雨/暴雪/大风/沙尘暴/霾 复用下面的天气状况片段) ----
+    ("V_ALERT", "预警"),
+    ("V_ALERT_WEATHER", "气象预警"),
+    ("V_ALERT_C_BLUE", "蓝色"), ("V_ALERT_C_YELLOW", "黄色"), ("V_ALERT_C_ORANGE", "橙色"),
+    ("V_ALERT_C_RED", "红色"), ("V_ALERT_C_WHITE", "白色"), ("V_ALERT_C_BLACK", "黑色"),
+    ("V_ALERT_E_TAIFENG", "台风"), ("V_ALERT_E_HANCHAO", "寒潮"), ("V_ALERT_E_GAOWEN", "高温"),
+    ("V_ALERT_E_GANHAN", "干旱"), ("V_ALERT_E_LEIDIAN", "雷电"), ("V_ALERT_E_BINGBAO", "冰雹"),
+    ("V_ALERT_E_SHUANGDONG", "霜冻"), ("V_ALERT_E_DAWU", "大雾"),
+    ("V_ALERT_E_LUJIEBING", "道路结冰"), ("V_ALERT_E_LEIYUDAFENG", "雷雨大风"),
+    ("V_ALERT_E_QIANGDUILIU", "强对流"), ("V_ALERT_E_SENLINGHUOXIAN", "森林火险"),
+    ("V_ALERT_E_ZHONGWURAN", "重污染"), ("V_ALERT_E_HAISHANGDAFENG", "海上大风"),
 ]
 
 # 和风天气 now.text 常见取值
