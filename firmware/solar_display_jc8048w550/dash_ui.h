@@ -370,8 +370,8 @@ static void uiCellCol(int x, int y, int w, int h, const char* label, const Strin
 }
 
 // 大号电量格: 剩余电量/电池容量 大字 + 三档配色 (<=30 红, <=60 黄, 其余绿)
-// 整数部分用最大字号 (UF76 优先), 小数与 % 用较小字号跟随在后 (如 85.5% -> 大字 "85" + 小字 ".5%"),
-// 这样在有限的格子里能把电量数字放到最大。
+// 排版以最宽的 "100%" 为基准: 数字用能放下的最大字号 (UF88 优先), 百分号用更小字号贴在数字右侧;
+// 整体居中, 保证不超出卡片边框、不压上方标签文字 (如 85.5% -> 大字 "85" + 小字 ".5" + 更小 "%")。
 static void uiCellBigPct(int x, int y, int w, int h, const char* label, bool live, bool hasPct, double pct,
                          const UiFontId* fit, int fitN, UiFontId labFid = UF20) {
   (void)fit; (void)fitN;
@@ -386,56 +386,72 @@ static void uiCellBigPct(int x, int y, int w, int h, const char* label, bool liv
   }
   int labH = (int)UI_FONTS[labFid].px + 8;
   uiText(labFid, U_MUT, label, x + w / 2, y + 6 + labH / 2, UA_CENTER, UV_MID);
-  int availW = w - 18, availH = h - labH - 14;
-  int cy = y + labH + 4 + availH / 2;
+  int availW = w - 10;                    // 左右各留 5px, 不贴边框
+  int topY   = y + labH + 4;              // 标签下方 4px 起
+  int availH = h - labH - 4 - 6;          // 底部留 6px
+  if (availH < 8) availH = 8;
+  int cy = topY + availH / 2;
 
-  // 拆分: 整数部分 / 小数+百分号
-  String mainPart = full, suf = "";
+  // 拆分: 整数 / 小数(含小数点) / 百分号
+  String mainPart = full, frac = "", pctMark = "";
   int pctPos = full.lastIndexOf('%');
   if (pctPos >= 0) {
+    pctMark = "%";
     mainPart = full.substring(0, pctPos);
-    suf = full.substring(pctPos);
     int dot = mainPart.indexOf('.');
     if (dot >= 0) {
-      suf = mainPart.substring(dot) + suf;
+      frac = mainPart.substring(dot);
       mainPart = mainPart.substring(0, dot);
     }
   }
 
-  // 依次尝试 UF76 / UF52 / UF38 作为主数字字号, 后缀用 UF38/30/24 里能放下的最大字号
-  static const UiFontId BIG_F[3] = { UF76, UF52, UF38 };
-  static const UiFontId SUF_F[3] = { UF38, UF30, UF24 };
-  UiFontId bf = UF38, sf = UF38;
-  bool placed = false;
-  if (suf.length()) {
-    for (int i = 0; i < 3 && !placed; ++i) {
-      if ((int)UI_FONTS[BIG_F[i]].px > availH) continue;
-      int mw = uiTextW(BIG_F[i], mainPart);
-      for (int j = 0; j < 3; ++j) {
-        int sw = uiTextW(SUF_F[j], suf);
-        if (mw + sw <= availW) {
-          bf = BIG_F[i]; sf = SUF_F[j];
-          int bigPx = (int)UI_FONTS[bf].px;
-          int startX = x + w / 2 - (mw + sw) / 2;
-          uiText(bf, col, mainPart, startX, cy, UA_LEFT, UV_MID);
-          int bottomY = cy + bigPx / 2 - 2;
-          uiText(sf, col, suf, startX + mw, bottomY, UA_LEFT, UV_BOT);
-          placed = true;
-          break;
+  // 数字字号从大到小尝试; 小数用较小字号贴底, 百分号用更小字号贴右侧并垂直居中于数字
+  static const UiFontId BIG_F[5]  = { UF88, UF76, UF52, UF38, UF30 };
+  static const UiFontId FRAC_F[4] = { UF38, UF30, UF24, UF20 };
+  static const UiFontId PCT_F[3]  = { UF24, UF20, UF16 };
+
+  for (int i = 0; i < 5; ++i) {
+    const UiFontDef& bd = UI_FONTS[BIG_F[i]];
+    if ((int)bd.asc + 4 > availH) continue;           // 行高放不下 -> 换小字号
+    int mw = uiTextW(BIG_F[i], mainPart);
+    if (mw > availW) continue;
+    int fw = 0, pw = 0;
+    UiFontId ff = UF24, pf = UF16;
+    bool ok = true;
+    if (frac.length()) {
+      ok = false;
+      for (int j = 0; j < 4; ++j) {
+        int t = uiTextW(FRAC_F[j], frac);
+        if (mw + t + (pctMark.length() ? uiTextW(PCT_F[2], pctMark) : 0) <= availW) {
+          ff = FRAC_F[j]; fw = t; ok = true; break;
         }
       }
+      if (!ok) continue;
     }
-  } else {
-    for (int i = 0; i < 3 && !placed; ++i) {
-      if ((int)UI_FONTS[BIG_F[i]].px > availH) continue;
-      if (uiTextW(BIG_F[i], mainPart) <= availW) {
-        bf = BIG_F[i];
-        uiText(bf, col, mainPart, x + w / 2, cy, UA_CENTER, UV_MID);
-        placed = true;
+    if (pctMark.length()) {
+      ok = false;
+      for (int j = 0; j < 3; ++j) {
+        int t = uiTextW(PCT_F[j], pctMark);
+        if (mw + fw + t <= availW) { pf = PCT_F[j]; pw = t; ok = true; break; }
       }
+      if (!ok) continue;
     }
+    // 排版: 整体水平居中; 数字垂直居中于可用区域
+    int totalW = mw + fw + pw;
+    int startX = x + w / 2 - totalW / 2;
+    int bigPx = (int)bd.px;
+    uiText(BIG_F[i], col, mainPart, startX, cy, UA_LEFT, UV_MID);
+    int baseY = cy - bigPx / 2 + (int)bd.asc;          // 数字基线
+    if (frac.length()) {
+      const UiFontDef& fd = UI_FONTS[ff];
+      uiText(ff, col, frac, startX + mw, baseY + (int)fd.px - (int)fd.asc, UA_LEFT, UV_BOT);   // 小数底对齐数字基线
+    }
+    if (pctMark.length()) {
+      int midY = baseY - (int)(bd.asc * 0.45f);       // 百分号垂直居中于数字高度
+      uiText(pf, col, pctMark, startX + mw + fw, midY, UA_LEFT, UV_MID);
+    }
+    return;
   }
-  if (placed) return;
   // 空间太小 (如 6 组电池的紧凑模式): 整串用 FIT_52_24 自适应
   static const UiFontId FIT_FALLBACK[4] = { UF52, UF38, UF30, UF24 };
   UiFontId f = uiFitFont(full, availW, availH, FIT_FALLBACK, 4);
