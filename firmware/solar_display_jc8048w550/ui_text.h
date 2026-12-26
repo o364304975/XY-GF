@@ -15,6 +15,16 @@ extern "C" size_t wxtinfl_mem_to_mem(void* pOut_buf, size_t out_buf_len, const v
 static const uint8_t* gUiFontBits = nullptr;
 static const uint8_t* gUiFb16Bits = nullptr;
 
+// 文本绘制裁剪区 (默认整屏; 弹框滚动正文时临时限制在正文区域内)
+static int gUiClipX0 = 0, gUiClipY0 = 0, gUiClipX1 = 800, gUiClipY1 = 480;
+static inline void uiSetClip(int x, int y, int w, int h) {
+  gUiClipX0 = x < 0 ? 0 : x;
+  gUiClipY0 = y < 0 ? 0 : y;
+  gUiClipX1 = x + w > 800 ? 800 : x + w;
+  gUiClipY1 = y + h > 480 ? 480 : y + h;
+}
+static inline void uiResetClip() { gUiClipX0 = 0; gUiClipY0 = 0; gUiClipX1 = 800; gUiClipY1 = 480; }
+
 // setup() 里调用一次: 把 zlib 压缩的字库位图解压到 PSRAM (省 Flash 约 550KB+)
 static void uiFontBoot() {
   if (!gUiFontBits) {
@@ -104,9 +114,32 @@ static int uiFbWidth(const char* s) {
   return (int)((total + 8) >> 4);
 }
 
+// 点阵字库按目标字号放大后的宽度: 汉字占 px 宽, 标点/ASCII 用目标字号字形宽度
+static int uiFbWidthPx(const char* s, int px, UiFontId fid) {
+  const UiFontDef& fm = UI_FONTS[fid];
+  const UiFontDef& f16 = UI_FONTS[UF16];
+  uint32_t total = 0;
+  while (*s) {
+    uint16_t cp = uiNextCp(s);
+    if (uiFb16Bits(cp)) {
+      total += (uint32_t)px << 4;
+    } else {
+      const UiGlyph* g = uiFindGlyph(fm, cp);
+      if (!g) g = uiFindGlyph(f16, cp);
+      if (!g) g = uiFindGlyph(fm, '?');
+      if (g) total += g->adv;
+    }
+  }
+  return (int)((total + 8) >> 4);
+}
+
 static int uiTextW(UiFontId fid, const char* s) {
   const UiFontDef& f = UI_FONTS[fid];
-  if (!uiFontHasAll(f, s) && uiFbCoversAll(s)) return uiFbWidth(s);
+  if (!uiFontHasAll(f, s) && uiFbCoversAll(s)) {
+    // UF20/UF24: 兜底点阵按目标字号放大显示 (比缩成 16px 更大更清晰), 宽度同步放大
+    if ((fid == UF20 || fid == UF24) && f.px > 16) return uiFbWidthPx(s, (int)f.px, fid);
+    return uiFbWidth(s);
+  }
   uint32_t total = 0;
   while (*s) {
     uint16_t cp = uiNextCp(s);
@@ -120,6 +153,7 @@ static inline int uiTextW(UiFontId fid, const String& s) { return uiTextW(fid, s
 
 static inline void uiBlendPixel(int x, int y, uint16_t fg, uint8_t a) {
   if (x < 0 || x >= 800 || y < 0 || y >= 480) return;
+  if (x < gUiClipX0 || x >= gUiClipX1 || y < gUiClipY0 || y >= gUiClipY1) return;
   uint16_t* cell = &gUiBuf[y * 800 + x];
   uint16_t raw = *cell;
   if (a >= 15) { *cell = (uint16_t)((fg >> 8) | (fg << 8)); return; }
@@ -139,9 +173,13 @@ static inline void uiBlendPixel(int x, int y, uint16_t fg, uint8_t a) {
 static inline void uiBlitGlyph(const UiGlyph* g, uint16_t fg, int gx, int gy) {
   if (!g->w || !g->h || !gUiFontBits) return;
   int x0 = gx < 0 ? 0 : gx;
+  if (x0 < gUiClipX0) x0 = gUiClipX0;
   int x1 = gx + g->w; if (x1 > 800) x1 = 800;
+  if (x1 > gUiClipX1) x1 = gUiClipX1;
   int y0 = gy < 0 ? 0 : gy;
+  if (y0 < gUiClipY0) y0 = gUiClipY0;
   int y1 = gy + g->h; if (y1 > 480) y1 = 480;
+  if (y1 > gUiClipY1) y1 = gUiClipY1;
   if (x0 >= x1 || y0 >= y1) return;
   const uint8_t* bits = gUiFontBits + g->off;
   int rb = (g->w + 1) >> 1;
@@ -209,6 +247,79 @@ static void uiDrawFb16(uint16_t fg, const char* s, int x, int y, UiAlign ha, UiV
   }
 }
 
+// 兜底点阵放大绘制: 把 16x16 点阵字库双线性放大到 px x px (用于 UF20/UF24 显示任意动态中文)
+// 标点/ASCII 用目标字号字形绘制, 保证宽度与 uiTextW 一致
+static void uiDrawFbScaled(uint16_t fg, const char* s, int x, int y, UiAlign ha, UiValign va, int px, UiFontId fid) {
+  if (!gUiBuf) {
+    if (!gUiReady) return;
+    gUiBuf = (uint16_t*)canvas.getBuffer();
+    if (!gUiBuf) return;
+  }
+  if (!s || !*s || px < 1 || px > 48) return;
+  int top;
+  if (va == UV_TOP)      top = y;
+  else if (va == UV_MID) top = y - px / 2;
+  else                   top = y - px;
+  int total = uiFbWidthPx(s, px, fid);
+  int penX = x;
+  if (ha == UA_CENTER) penX -= total / 2;
+  else if (ha == UA_RIGHT) penX -= total;
+
+  // 预计算目标像素 -> 16x16 点阵的采样位置与权重 (定点数, 权重总和 64)
+  int xs0[48], xs1[48], xw0[48], xw1[48];
+  int ys0[48], ys1[48], yw0[48], yw1[48];
+  for (int d = 0; d < px; ++d) {
+    float s = (d + 0.5f) * 16.0f / px - 0.5f;   // 像素中心映射到源坐标
+    int i0 = (int)floorf(s);
+    int w1 = (int)((s - i0) * 64.0f + 0.5f);
+    if (w1 < 0) w1 = 0;
+    if (w1 > 64) w1 = 64;
+    int i1 = i0 + 1;
+    xs0[d] = i0 < 0 ? 0 : (i0 > 15 ? 15 : i0);
+    xs1[d] = i1 < 0 ? 0 : (i1 > 15 ? 15 : i1);
+    xw0[d] = 64 - w1; xw1[d] = w1;
+    ys0[d] = xs0[d]; ys1[d] = xs1[d]; yw0[d] = xw0[d]; yw1[d] = xw1[d];
+  }
+  const UiFontDef& fm = UI_FONTS[fid];
+  const UiFontDef& f16 = UI_FONTS[UF16];
+  while (*s) {
+    uint16_t cp = uiNextCp(s);
+    const uint8_t* bits = uiFb16Bits(cp);
+    if (bits) {
+      for (int dy = 0; dy < px; ++dy) {
+        int yy = top + dy;
+        if (yy < gUiClipY0 || yy >= gUiClipY1) continue;
+        uint16_t b0 = ((uint16_t)bits[ys0[dy] * 2] << 8) | bits[ys0[dy] * 2 + 1];
+        uint16_t b1 = ((uint16_t)bits[ys1[dy] * 2] << 8) | bits[ys1[dy] * 2 + 1];
+        int wy0 = yw0[dy], wy1 = yw1[dy];
+        for (int dx = 0; dx < px; ++dx) {
+          int xx = penX + dx;
+          if (xx < gUiClipX0 || xx >= gUiClipX1) continue;
+          int wx0 = xw0[dx], wx1 = xw1[dx];
+          uint16_t m0 = (uint16_t)(0x8000 >> xs0[dx]);
+          uint16_t m1 = (uint16_t)(0x8000 >> xs1[dx]);
+          int topv = ((b0 & m0) ? wx0 : 0) + ((b0 & m1) ? wx1 : 0);   // 0..64
+          int botv = ((b1 & m0) ? wx0 : 0) + ((b1 & m1) ? wx1 : 0);   // 0..64
+          int v = topv * wy0 + botv * wy1;                            // 0..4096
+          if (!v) continue;
+          int alpha = (v * 15 + 2048) >> 12;                          // 0..15
+          if (alpha > 0) uiBlendPixel(xx, yy, fg, (uint8_t)(alpha > 15 ? 15 : alpha));
+        }
+      }
+      penX += px;
+    } else {
+      const UiGlyph* g = uiFindGlyph(fm, cp);
+      if (!g) g = uiFindGlyph(f16, cp);
+      if (!g) g = uiFindGlyph(fm, '?');
+      if (g) {
+        int baseline = top + fm.asc;
+        uiBlitGlyph(g, fg, penX + g->xo, baseline + g->yo);
+        penX += (g->adv + 8) >> 4;
+      }
+    }
+  }
+}
+
 // 在 (x, y) 绘制文本; ha: 左/中/右对齐; va: 以字号行高为准 上/中/下对齐
 static void uiDrawText(UiFontId fid, uint16_t fg, const char* s, int x, int y, UiAlign ha, UiValign va) {
   if (!gUiBuf) {
@@ -218,9 +329,14 @@ static void uiDrawText(UiFontId fid, uint16_t fg, const char* s, int x, int y, U
   }
   if (!s || !*s) return;
   const UiFontDef& f = UI_FONTS[fid];
-  // 主字库缺字 (如生僻的城市用字) 且点阵库能完整覆盖 -> 整串改用 16px 点阵绘制, 避免出现 '?'
+  // 主字库缺字 (如生僻的城市用字) 且点阵库能完整覆盖:
+  // UF20/UF24 按目标字号放大点阵绘制 (字体更大更清晰); 其它字号仍整串改用 16px 点阵, 避免出现 '?'
   if (!uiFontHasAll(f, s) && uiFbCoversAll(s)) {
-    uiDrawFb16(fg, s, x, y, ha, va, (int)f.px);
+    if ((fid == UF20 || fid == UF24) && f.px > 16) {
+      uiDrawFbScaled(fg, s, x, y, ha, va, (int)f.px, fid);
+    } else {
+      uiDrawFb16(fg, s, x, y, ha, va, (int)f.px);
+    }
     return;
   }
   // 宽度 (1/16 px)

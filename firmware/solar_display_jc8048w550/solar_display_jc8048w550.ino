@@ -240,6 +240,15 @@ struct WxDay {
 struct WxIdx {                      // 天气指数 (如 穿衣指数 / 较冷)
   String name, cat;
 };
+#define WX_ALERT_MAX 6
+struct WxAlertInfo {                // 单条天气预警完整信息 (供弹框展示)
+  String title;                     // 如 "寒潮蓝色预警"
+  String color;                     // 颜色代码: blue / yellow / orange / red ...
+  String sender;                    // 发布单位
+  String issued;                    // 发布时间 "MM-DD HH:MM"
+  String desc;                      // 预警详细描述
+  String instr;                     // 防御指南
+};
 struct WeatherData {
   bool     valid = false;
   String   temp, feels, text, icon, windDir, windScale, humidity, pressure;
@@ -255,6 +264,8 @@ struct WeatherData {
   // 天气预警
   String   alertTitle, alertColor, alertFrom;   // 如 "大风黄色预警" / "yellow" / 发布单位
   uint8_t  alertCount = 0;
+  uint8_t  alertN = 0;                          // 已保存的完整预警条数 (最多 WX_ALERT_MAX)
+  WxAlertInfo alerts[WX_ALERT_MAX];
   // 天气指数 (穿衣/运动/紫外线 等, 最多 3 条)
   uint8_t  idxN = 0;
   WxIdx    idx[3];
@@ -883,6 +894,13 @@ static String wxFmtCoord(const String& s) {
   String t = s; t.trim();
   return String(t.toFloat(), 2);
 }
+// 按字节上限截断但保证 UTF-8 字符完整 (避免半个汉字)
+static void wxTrimUtf8(String& s, size_t maxBytes) {
+  if (s.length() <= maxBytes) return;
+  size_t n = maxBytes;
+  while (n > 0 && ((uint8_t)s[n] & 0xC0) == 0x80) --n;   // 回退到下一个字符起始字节
+  s.remove(n);
+}
 static String wxColorCn(const String& c) {
   if (c == "red")    return "红色";
   if (c == "orange") return "橙色";
@@ -890,6 +908,10 @@ static String wxColorCn(const String& c) {
   if (c == "blue")   return "蓝色";
   if (c == "white")  return "白色";
   if (c == "black")  return "黑色";
+  if (c == "amber")  return "琥珀色";
+  if (c == "gray")   return "灰色";
+  if (c == "green")  return "绿色";
+  if (c == "purple") return "紫色";
   return "";
 }
 
@@ -1050,13 +1072,31 @@ static void pollWeather() {
       if (getDoc("/weatheralert/v1/current/" + lat2 + "/" + lon2 + "?key=" + wKey + "&lang=zh&localTime=true", d)) {
         JsonArray al = d["alerts"].as<JsonArray>();
         w.alertCount = (uint8_t)al.size();
-        if (al.size()) {
-          JsonObject a = al[0];
+        w.alertN = 0;
+        for (JsonObject a : al) {
+          if (w.alertN >= WX_ALERT_MAX) break;
           String ev  = a["eventType"]["name"] | "";
           String col = a["color"]["code"] | "";
-          w.alertColor = col;
-          w.alertTitle = ev + wxColorCn(col) + "预警";
-          w.alertFrom  = a["senderName"] | "";
+          String title = ev + wxColorCn(col) + "预警";
+          String sender = a["senderName"] | "";
+          String issuedRaw = a["issuedTime"] | "";
+          String issued;
+          if (issuedRaw.length() >= 16)
+            issued = issuedRaw.substring(5, 7) + "-" + issuedRaw.substring(8, 10) + " " + issuedRaw.substring(11, 16);
+          WxAlertInfo& ai = w.alerts[w.alertN++];
+          ai.title = title;
+          ai.color = col;
+          ai.sender = sender;
+          ai.issued = issued;
+          ai.desc = a["description"] | "";
+          ai.instr = a["instruction"] | "";
+          wxTrimUtf8(ai.desc, 1200);
+          wxTrimUtf8(ai.instr, 1200);
+          if (w.alertN == 1) {
+            w.alertColor = col;
+            w.alertTitle = title;
+            w.alertFrom  = sender;
+          }
         }
       }
     }
@@ -1494,6 +1534,8 @@ static uint8_t gTpAddr = 0;
 static bool    gTpDown = false, gTpSwiped = false;
 static uint16_t gTpX0 = 0, gTpY0 = 0, gTpLX = 0, gTpLY = 0;
 static uint32_t gTpDownMs = 0, gTpSampleMs = 0, gTpCooldownUntil = 0;
+static bool     gTpPopScroll = false;   // 本次手势正在拖动天气预警弹框正文
+static uint16_t gTpPopLastY = 0;
 
 static bool tpProbe(uint8_t addr) {
   Wire.beginTransmission(addr);
@@ -1576,8 +1618,9 @@ static void touchPoll() {
 
   if (n > 0) {
     if (!gTpDown) {
-      gTpDown = true; gTpSwiped = false;
+      gTpDown = true; gTpSwiped = false; gTpPopScroll = false;
       gTpX0 = gTpLX = x; gTpY0 = gTpLY = y;
+      gTpPopLastY = y;
       gTpDownMs = now;
       // 万年历 [‹] [今天] [›]: 手指按下即响应 (不必等抬手, 消除按住时长和抬手延迟);
       // 本次触摸已被消费 -> 标记 gTpSwiped, 之后的移动/抬手不再触发滑动或二次点击。
@@ -1588,6 +1631,18 @@ static void touchPoll() {
         gTpCooldownUntil = now + TP_CAL_COOLDOWN;
       }
     } else {
+      // 天气预警弹框打开时: 上下拖动滚动正文 (横向滑动仍可翻页, 切页时弹框自动关闭)
+      if (gUiScreen == UI_SCR_DASH && uiWxPopupOpen() && (gTpPopScroll || !gTpSwiped) &&
+          (int32_t)(now - gTpCooldownUntil) >= 0) {
+        int tdx = (int)x - (int)gTpX0, tdy = (int)y - (int)gTpY0;
+        if (gTpPopScroll || (abs(tdy) > 6 && abs(tdy) > abs(tdx))) {
+          gTpPopScroll = true;
+          gTpSwiped = true;                 // 本次手势作为滚动消费, 抬手不再触发点击/翻页
+          int step = (int)gTpPopLastY - (int)y;   // 手指上滑(step>0) -> 正文向下滚动
+          if (step != 0 && uiWxPopupScrollBy(step)) uiWxPopupScrollRedraw();
+        }
+      }
+      gTpPopLastY = y;
       gTpLX = x; gTpLY = y;
       if (!gTpSwiped && (int32_t)(now - gTpCooldownUntil) >= 0) {
         int dx = (int)x - (int)gTpX0, dy = (int)y - (int)gTpY0;
@@ -1614,12 +1669,28 @@ static void touchPoll() {
       gTpCooldownUntil = now + TP_TAP_COOLDOWN;
       Serial.printf("[TP] tap (%u,%u)\n", gTpLX, gTpLY);
       if (gUiScreen == UI_SCR_DASH) {
-        if (gTpLY >= UI_H - 36) {
+        if (uiWxPopupOpen()) {
+          // 弹框打开时: 右上角按钮关闭; 点击弹框内部(非按钮)不关闭; 点底部页码圆点切页(自动关闭); 点弹框外空白关闭
+          if (uiWxPopupCloseHit(gTpLX, gTpLY)) {
+            Serial.println("[TP] wx alert popup -> close");
+            uiWxPopupClose();
+          } else if (uiWxPopupContains(gTpLX, gTpLY)) {
+            // 点击弹框内部只算正在操作, 不误关闭
+          } else if (gTpLY >= UI_H - 36) {
+            int p = uiPageDotAt(gTpLX);
+            if (p >= 0) uiSetPage((uint8_t)p); else uiWxPopupClose();
+          } else {
+            uiWxPopupClose();
+          }
+        } else if (gTpLY >= UI_H - 36) {
           // 底部页码区: 只有精确点中 4 个指示条圆点才切页; 点在其它位置只重置无操作计时, 不切页
           int p = uiPageDotAt(gTpLX);
           if (p >= 0) uiSetPage((uint8_t)p);
         } else if (gUiPage == 3 && uiCalTap(gTpLX, gTpLY)) {
           // 万年历页: 上一月 / 下一月 / 今天 按钮 (内部已重绘)
+        } else if (gUiPage == 2 && uiWxAlertPanelHit(gTpLX, gTpLY)) {
+          // 天气页: 点击天气预警面板, 弹出预警完整内容
+          uiWxPopupOpenEvent();
         }
         // 其余区域任意点击只算「正在操作」, 不切页 (翻页请左右滑动或点底部圆点),
         // 避免点屏幕重置倒计时时误触边缘/底部而跳回默认页。
@@ -2219,7 +2290,7 @@ static void handleSetup() {
 }
 
 // ============================ 系统信息 / 在线升级 (OTA) ============================
-static const char FW_VERSION[] = "V0.0.1";
+static const char FW_VERSION[] = "V0.0.2";
 #define OTA_REPO_OWNER "o364304975"
 #define OTA_REPO_NAME  "XY-GF"
 #define OTA_BRANCH     "main"
@@ -2794,6 +2865,17 @@ static void handleScreen() {
       if (p < 0) p = 0;
       if (p >= UI_PAGES) p = UI_PAGES - 1;
       gUiPage = (uint8_t)p;
+    }
+    // 调试: ?view=alert 打开天气预警弹框 (可带 &scroll=N 查看滚动位置), ?view=normal 关闭
+    if (view == "alert") {
+      if (gUiPage == 2 && wxView.alertN > 0) {
+        gWxAlertOpen = true;
+        gWxAlertScroll = server.hasArg("scroll") ? server.arg("scroll").toInt() : 0;
+      }
+    } else if (view == "normal") {
+      gWxAlertOpen = false;
+      gWxAlertScroll = 0;
+      wxPopClear();
     }
     uiRender();
   } else if (gUiScreen == UI_SCR_SETUP) {

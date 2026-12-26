@@ -129,6 +129,10 @@ static const char TXT_WX_SUNSET[]   = "日落";
 static const char TXT_WX_MOON[]     = "月相";
 static const char TXT_WX_MOONRISE[] = "月出";
 static const char TXT_WX_PRECIP[]   = "降水";
+static const char TXT_WX_GUIDE[]    = "防御指南";
+static const char TXT_WX_NODETAIL[] = "暂无详细预警内容";
+static const char TXT_WX_ALERTMORE[]= "另有";
+static const char TXT_WX_ALERTMORE2[]= "条预警，请前往气象平台查看";
 
 // 万年历文案
 static const char TXT_CAL_TITLE[]   = "万年历";
@@ -193,6 +197,8 @@ static uint32_t gUiLastActMs = 0; // 最近一次触摸/切页时间 (其它界�
 static int      gCalYear  = 0;   // 万年历当前显示年月; 0 = 跟随今天 (可用「今天」按钮恢复)
 static int      gCalMonth = 0;
 static constexpr uint8_t UI_PAGES = 4;
+static bool     gWxAlertOpen = false;   // 天气预警弹框是否打开
+static int      gWxAlertScroll = 0;     // 弹框正文滚动偏移 (px)
 
 // ---- 升级进度遮罩 (由 loop 更新快照; 绘制时叠加在画面中央) ----
 static bool    gOtaUiActive = false;   // 是否正在显示升级遮罩
@@ -785,7 +791,7 @@ static void uiDrawWeatherIcon(int cx, int cy, int sz, int ic) {
 static void uiMiniCell(int x, int y, int w, int h, const char* label, const String& value, uint16_t valCol, bool live) {
   canvas.fillRoundRect(x, y, w, h, 7, U_IN);
   canvas.drawRoundRect(x, y, w, h, 7, U_LINE);
-  uiText(UF16, U_MUT, label, x + 10, y + 6, UA_LEFT, UV_TOP);
+  uiText(UF16, U_MUT, label, x + w / 2, y + 6, UA_CENTER, UV_TOP);
   const UiFontId FIT_MINI[2] = { UF20, UF16 };
   UiFontId vf = uiFitFont(value, w - 16, h - 22, FIT_MINI, 2);
   String vs = value;
@@ -804,10 +810,251 @@ static uint16_t uiAqiColor(const String& s) {
 static uint16_t uiAlertColor(const String& c) {
   if (c == "red")    return U_ERR;
   if (c == "orange") return U_ORNG;
+  if (c == "amber")  return U_ORNG;
   if (c == "yellow") return U_YEL;
   if (c == "blue")   return U_ACC;
+  if (c == "green")  return U_GRN;
+  if (c == "gray")   return U_MUT;
+  if (c == "purple") return RGB565(0xa855f7);
   if (c == "white" || c == "black") return U_TEXT;
   return U_WARN;
+}
+
+// ============================ 天气预警弹框 ============================
+// 天气页布局常量 (绘制与点击命中共用)
+static constexpr int WX_LX = 10,  WX_LW = 272;
+static constexpr int WX_MX = 290, WX_MW = 246;
+static constexpr int WX_RX = 544, WX_RW = 246;
+static constexpr int WX_ALERT_X = WX_MX, WX_ALERT_Y = 362, WX_ALERT_W = WX_MW, WX_ALERT_H = 83;
+
+static constexpr int WXP_MAX_LINES = 160;
+static constexpr int WXP_PAD_L = 26, WXP_PAD_R = 26;
+static constexpr int WXP_BODY_TOP = 58;                                  // 标题栏(46)+间距
+static constexpr int WXP_PAD_BOT = 16;
+static constexpr int WXP_MAX_BOX_W = 720;
+static constexpr int WXP_MAX_BOX_H = 380;                                // 顶栏与底栏之间可用高度 (不遮挡底部页码)
+static constexpr int WXP_MAX_BODY_H = WXP_MAX_BOX_H - WXP_BODY_TOP - WXP_PAD_BOT;
+static constexpr int WXP_WRAP_W = 640;
+static constexpr int WXP_CLOSE_S = 34;
+
+struct WxPopLine {
+  String   text;
+  UiFontId font;
+  uint16_t color;
+  int16_t  y;        // 相对正文顶部
+  int16_t  h;        // 行高 (含行间距)
+  uint8_t  divider;  // 1 = 分隔线
+};
+static WxPopLine gWxPopLines[WXP_MAX_LINES];
+static int  gWxPopN = 0;
+static int  gWxPopContentH = 0;
+static int  gWxPopMaxW = 0;
+static bool gWxPopOverflow = false;
+
+struct WxPopLayout {
+  int boxX = 0, boxY = 0, boxW = 0, boxH = 0;
+  int textX = 0, bodyY = 0, textW = 0, bodyH = 0;
+  int contentH = 0;
+  int closeX = 0, closeY = 0, closeS = WXP_CLOSE_S;
+  bool canScroll = false;
+};
+
+static void wxPopPushLine(const String& s, UiFontId fid, uint16_t col, int lh, int gap, bool divider = false) {
+  if (gap > 0) gWxPopContentH += gap;
+  if (gWxPopN < WXP_MAX_LINES) {
+    WxPopLine& L = gWxPopLines[gWxPopN++];
+    L.text = s;
+    L.font = fid;
+    L.color = col;
+    L.y = (int16_t)gWxPopContentH;
+    L.h = (int16_t)lh;
+    L.divider = divider ? 1 : 0;
+    if (!divider) {
+      int w = uiTextW(fid, s);
+      if (w > gWxPopMaxW) gWxPopMaxW = w;
+    }
+  } else {
+    gWxPopOverflow = true;
+  }
+  gWxPopContentH += lh;
+}
+
+static int wxCpAdvance(UiFontId fid, uint16_t cp, const char* st, size_t n) {
+  if (cp >= 0x2E80) return (int)UI_FONTS[fid].px;
+  char buf[5] = {0};
+  for (size_t i = 0; i < n && i < 4; ++i) buf[i] = st[i];
+  return uiTextW(fid, buf);
+}
+
+// 预警正文自动换行 (支持 \n 分段); 超出宽度的行用 .. 收尾
+static void wxPopWrap(const String& s, UiFontId fid, uint16_t col, int maxW, int lh, int gapFirst) {
+  String line;
+  int lineW = 0;
+  bool first = true;
+  const char* p = s.c_str();
+  while (*p) {
+    const char* st = p;
+    uint16_t cp = uiNextCp(p);
+    size_t n = (size_t)(p - st);
+    if (cp == '\r') continue;
+    if (cp == '\n') {
+      if (line.length()) {
+        wxPopPushLine(uiEllipsizeW(fid, line, maxW), fid, col, lh, first ? gapFirst : 0);
+        first = false;
+        line = "";
+        lineW = 0;
+      }
+      continue;
+    }
+    int cw = wxCpAdvance(fid, cp, st, n);
+    if (line.length() && lineW + cw > maxW) {
+      wxPopPushLine(uiEllipsizeW(fid, line, maxW), fid, col, lh, first ? gapFirst : 0);
+      first = false;
+      line = "";
+      lineW = 0;
+    }
+    char buf[5] = {0};
+    for (size_t i = 0; i < n && i < 4; ++i) buf[i] = st[i];
+    line += buf;
+    lineW += cw;
+  }
+  if (line.length()) wxPopPushLine(uiEllipsizeW(fid, line, maxW), fid, col, lh, first ? gapFirst : 0);
+}
+
+static void wxPopClear() {
+  for (int i = 0; i < gWxPopN; ++i) gWxPopLines[i].text = "";
+  gWxPopN = 0;
+  gWxPopContentH = 0;
+  gWxPopMaxW = 0;
+  gWxPopOverflow = false;
+}
+
+// 把当前预警内容排成行 (标题/发布信息/描述/防御指南), 供绘制与触摸命中复用
+static void wxPopBuild(int maxW) {
+  wxPopClear();
+  const WeatherData& wx = wxView;
+  const UiFontId bodyF = UF20;
+  const int bodyLH = (int)UI_FONTS[bodyF].px + 6;
+  int n = wx.alertN > WX_ALERT_MAX ? WX_ALERT_MAX : (int)wx.alertN;
+  for (int i = 0; i < n; ++i) {
+    const WxAlertInfo& a = wx.alerts[i];
+    if (i > 0) wxPopPushLine("", UF16, U_LINE, 1, 14, true);
+    uint16_t ac = uiAlertColor(a.color);
+    String title = a.title.length() ? a.title : String(TXT_WX_ALERT);
+    wxPopPushLine(uiEllipsizeW(UF24, title, maxW), UF24, ac, 30, i > 0 ? 2 : 0);
+    String meta;
+    if (a.sender.length()) meta = a.sender;
+    if (a.issued.length()) {
+      if (meta.length()) meta += "  ";
+      meta += a.issued;
+    }
+    if (meta.length()) meta += " 发布";
+    if (meta.length()) wxPopPushLine(uiEllipsizeW(UF16, meta, maxW), UF16, U_MUT, 22, 0);
+    bool hasBody = false;
+    if (a.desc.length()) {
+      wxPopWrap(a.desc, bodyF, U_TEXT, maxW, bodyLH, 4);
+      hasBody = true;
+    }
+    if (a.instr.length()) {
+      wxPopPushLine(TXT_WX_GUIDE, bodyF, U_ACC, bodyLH, hasBody ? 10 : 6);
+      wxPopWrap(a.instr, bodyF, U_TEXT, maxW, bodyLH, 0);
+      hasBody = true;
+    }
+    if (!hasBody) wxPopPushLine(TXT_WX_NODETAIL, bodyF, U_MUT, bodyLH, 4);
+  }
+  if (wx.alertCount > wx.alertN) {
+    String more = String(TXT_WX_ALERTMORE) + String((int)(wx.alertCount - wx.alertN)) + TXT_WX_ALERTMORE2;
+    wxPopPushLine(uiEllipsizeW(UF16, more, maxW), UF16, U_MUT, 22, 12);
+  }
+  if (gWxPopOverflow && gWxPopN > 0) {
+    WxPopLine& L = gWxPopLines[gWxPopN - 1];
+    L.text = "……";
+    L.font = UF16;
+    L.color = U_MUT;
+    L.divider = 0;
+    gWxPopContentH = L.y + L.h;
+  }
+}
+
+// 根据内容多少计算弹框大小 (内容少则框小, 内容多则框大, 超出最大高度时启用滚动)
+static void wxPopLayout(WxPopLayout& L) {
+  wxPopBuild(WXP_WRAP_W);
+  int contentH = gWxPopContentH;
+  int maxW = gWxPopMaxW;
+  bool canScroll = contentH > WXP_MAX_BODY_H;
+  int visibleH = canScroll ? WXP_MAX_BODY_H : contentH;
+  if (visibleH < 44) visibleH = 44;
+  int scrollW = canScroll ? 14 : 0;
+  int boxW = maxW + WXP_PAD_L + WXP_PAD_R + scrollW;
+  if (boxW < 320) boxW = 320;
+  if (boxW > WXP_MAX_BOX_W) boxW = WXP_MAX_BOX_W;
+  int boxH = WXP_BODY_TOP + visibleH + WXP_PAD_BOT;
+  if (boxH < 130) boxH = 130;
+  if (boxH > WXP_MAX_BOX_H) boxH = WXP_MAX_BOX_H;
+  L.boxW = boxW; L.boxH = boxH;
+  L.boxX = (UI_W - boxW) / 2;
+  L.boxY = 52 + (404 - boxH) / 2;
+  L.textX = L.boxX + WXP_PAD_L;
+  L.bodyY = L.boxY + WXP_BODY_TOP;
+  L.textW = boxW - WXP_PAD_L - WXP_PAD_R - scrollW;
+  L.bodyH = visibleH;
+  L.contentH = contentH;
+  L.canScroll = canScroll;
+  L.closeS = WXP_CLOSE_S;
+  L.closeX = L.boxX + boxW - 12 - WXP_CLOSE_S;
+  L.closeY = L.boxY + 6;
+}
+
+static void uiRender();
+static bool uiWxPopupOpen() {
+  return gWxAlertOpen && gUiPage == 2 && wxView.valid && wxView.alertN > 0;
+}
+static bool uiWxPopupCloseHit(int px, int py) {
+  if (!uiWxPopupOpen()) return false;
+  WxPopLayout L; wxPopLayout(L);
+  return px >= L.closeX - 4 && px <= L.closeX + WXP_CLOSE_S + 4 &&
+         py >= L.closeY - 4 && py <= L.closeY + WXP_CLOSE_S + 4;
+}
+static bool uiWxPopupContains(int px, int py) {
+  if (!uiWxPopupOpen()) return false;
+  WxPopLayout L; wxPopLayout(L);
+  return px >= L.boxX && px <= L.boxX + L.boxW && py >= L.boxY && py <= L.boxY + L.boxH;
+}
+static int uiWxPopupScrollBy(int dy) {
+  if (!uiWxPopupOpen()) return 0;
+  WxPopLayout L; wxPopLayout(L);
+  int maxS = L.contentH - L.bodyH;
+  if (maxS < 0) maxS = 0;
+  int ns = gWxAlertScroll + dy;
+  if (ns < 0) ns = 0;
+  if (ns > maxS) ns = maxS;
+  if (ns == gWxAlertScroll) return 0;
+  gWxAlertScroll = ns;
+  return 1;
+}
+static void uiWxPopupOpenEvent() {
+  if (!gUiReady || gUiScreen != UI_SCR_DASH || gUiPage != 2 || gOtaUiActive) return;
+  if (!wxView.valid || wxView.alertN == 0 || !wxView.alertTitle.length()) return;
+  if (gWxAlertOpen) return;
+  gUiLastActMs = millis();
+  gWxAlertOpen = true;
+  gWxAlertScroll = 0;
+  uiRender();
+}
+static void uiWxPopupClose() {
+  if (!gWxAlertOpen) return;
+  gWxAlertOpen = false;
+  gWxAlertScroll = 0;
+  wxPopClear();
+  gUiLastActMs = millis();
+  uiRender();
+}
+// 天气预警面板点击命中 (仅当前有预警时可点开弹框)
+static bool uiWxAlertPanelHit(int px, int py) {
+  if (gUiScreen != UI_SCR_DASH || gUiPage != 2 || gOtaUiActive) return false;
+  if (!wxView.valid || wxView.alertN == 0 || !wxView.alertTitle.length()) return false;
+  return px >= WX_ALERT_X && px <= WX_ALERT_X + WX_ALERT_W &&
+         py >= WX_ALERT_Y && py <= WX_ALERT_Y + WX_ALERT_H;
 }
 
 static void uiDrawWeatherPage() {
@@ -840,9 +1087,9 @@ static void uiDrawWeatherPage() {
 
   // ================= 布局 (800x480, 顶栏 52, 底栏 456) =================
   // 左列 x 10..282 (实况整列拉到底) | 中列 x 290..536 (分钟降水/天气指数/天气预警) | 右列 x 544..790 (未来五天)
-  const int LX = 10, LW = 272;
-  const int MX = 290, MW = 246;
-  const int RX = 544, RW = 246;
+  const int LX = WX_LX, LW = WX_LW;
+  const int MX = WX_MX, MW = WX_MW;
+  const int RX = WX_RX, RW = WX_RW;
 
   // ---------- 左列: 实况 (整列拉到底, 重新排版, 不压字) ----------
   {
@@ -887,7 +1134,7 @@ static void uiDrawWeatherPage() {
   {
     int x = MX, y = 60, w = MW, h = 136;
     uiPanelFrame(x, y, w, h, true);
-    uiText(UF20, U_TITLE, TXT_WX_MINUTELY, x + 14, y + 21, UA_LEFT, UV_MID);
+    uiText(UF20, U_TITLE, TXT_WX_MINUTELY, x + w / 2, y + 21, UA_CENTER, UV_MID);
     String ms = wx.minSummary.length() ? wx.minSummary : String(TXT_WX_NOMIN);
     uiText(UF16, wx.minSummary.length() ? U_TEXT : U_MUT, uiEllipsizeW(UF16, ms, w - 28), x + 14, y + 46, UA_LEFT, UV_MID);
     // 12 根柱状条 (每根 5 分钟, 共 1 小时), 高度按最大值归一
@@ -914,7 +1161,7 @@ static void uiDrawWeatherPage() {
   {
     int x = MX, y = 204, w = MW, h = 150;
     uiPanelFrame(x, y, w, h, true);
-    uiText(UF20, U_TITLE, TXT_WX_INDICES, x + 16, y + 22, UA_LEFT, UV_MID);
+    uiText(UF20, U_TITLE, TXT_WX_INDICES, x + w / 2, y + 22, UA_CENTER, UV_MID);
     if (wx.idxN == 0) {
       uiText(UF20, U_MUT, TXT_WX_NODATA, x + w / 2, y + 82, UA_CENTER, UV_MID);
     } else {
@@ -933,7 +1180,7 @@ static void uiDrawWeatherPage() {
   {
     int x = RX, y = 60, w = RW, h = 385;
     uiPanelFrame(x, y, w, h, true);
-    uiText(UF20, U_TITLE, TXT_WX_FORECAST5, x + 14, y + 21, UA_LEFT, UV_MID);
+    uiText(UF20, U_TITLE, TXT_WX_FORECAST5, x + w / 2, y + 21, UA_CENTER, UV_MID);
     bool anyDay = false;
     for (int i = 0; i < 5; ++i) if (wx.day[i].date.length()) { anyDay = true; break; }
     if (!anyDay) {
@@ -978,19 +1225,90 @@ static void uiDrawWeatherPage() {
   {
     int x = MX, y = 362, w = MW, h = 83;
     uiPanelFrame(x, y, w, h, true);
-    uiText(UF16, U_TITLE, TXT_WX_ALERT, x + 12, y + 14, UA_LEFT, UV_MID);
+    uiText(UF16, U_TITLE, TXT_WX_ALERT, x + w / 2, y + 14, UA_CENTER, UV_MID);
     if (wx.alertCount == 0 || !wx.alertTitle.length()) {
-      uiText(UF16, U_MUT, TXT_WX_NOWARN, x + w - 12, y + 30, UA_RIGHT, UV_MID);
+      uiText(UF16, U_MUT, TXT_WX_NOWARN, x + w / 2, y + 52, UA_CENTER, UV_MID);
     } else {
       uint16_t ac = uiAlertColor(wx.alertColor);
       UiFontId af = uiFitFont(wx.alertTitle, w - 24, 28, FIT_24_16, 3);
-      uiText(af, ac, uiEllipsizeW(af, wx.alertTitle, w - 24), x + 12, y + 52, UA_LEFT, UV_MID);
+      uiText(af, ac, uiEllipsizeW(af, wx.alertTitle, w - 24), x + w / 2, y + 52, UA_CENTER, UV_MID);
       if (wx.alertCount > 1) {
         String more = String("共 ") + String(wx.alertCount) + "条";
-        uiText(UF16, U_MUT, more, x + w - 12, y + 15, UA_RIGHT, UV_MID);
+        uiText(UF16, U_MUT, more, x + w - 12, y + 14, UA_RIGHT, UV_MID);
       }
     }
   }
+}
+
+// 弹框正文 + 滚动条 (调用前已按 gWxAlertScroll 裁好可见范围)
+static void uiDrawWxPopBody(const WxPopLayout& L) {
+  uiSetClip(L.textX, L.bodyY, L.textW, L.bodyH);
+  for (int i = 0; i < gWxPopN; ++i) {
+    const WxPopLine& ln = gWxPopLines[i];
+    int ly = L.bodyY + ln.y - gWxAlertScroll;
+    if (ly + ln.h < L.bodyY || ly > L.bodyY + L.bodyH) continue;
+    if (ln.divider) {
+      if (ly >= L.bodyY && ly < L.bodyY + L.bodyH)
+        canvas.fillRect(L.textX + 4, ly + ln.h / 2, L.textW - 8, 1, U_LINE);
+    } else if (ln.text.length()) {
+      uiText(ln.font, ln.color, ln.text, L.textX, ly, UA_LEFT, UV_TOP);
+    }
+  }
+  uiResetClip();
+  if (L.canScroll && L.contentH > L.bodyH) {
+    int sx = L.boxX + L.boxW - 11, sy = L.bodyY, sh = L.bodyH;
+    canvas.fillRoundRect(sx, sy, 4, sh, 2, U_IN);
+    int thumbH = (int)((long)sh * sh / L.contentH);
+    if (thumbH < 18) thumbH = 18;
+    int maxS = L.contentH - sh;
+    int ty = sy + (int)((long)(sh - thumbH) * gWxAlertScroll / maxS);
+    canvas.fillRoundRect(sx, ty, 4, thumbH, 2, U_ACC);
+  }
+}
+
+// 天气预警弹框: 居中卡片, 根据内容多少调整宽高, 右上角关闭按钮, 内容过长时支持上下拖动查看
+static void uiDrawWxAlertPopup() {
+  if (!gWxAlertOpen || gUiPage != 2 || !wxView.valid || wxView.alertN == 0) return;
+  WxPopLayout L;
+  wxPopLayout(L);
+  int maxScroll = L.contentH - L.bodyH;
+  if (maxScroll < 0) maxScroll = 0;
+  if (gWxAlertScroll > maxScroll) gWxAlertScroll = maxScroll;
+  if (gWxAlertScroll < 0) gWxAlertScroll = 0;
+
+  int bx = L.boxX, by = L.boxY, bw = L.boxW, bh = L.boxH;
+  uint16_t ac = uiAlertColor(wxView.alerts[0].color);
+  canvas.fillRoundRect(bx, by, bw, bh, 16, U_CARD);
+  canvas.drawRoundRect(bx, by, bw, bh, 16, U_LINE);
+  canvas.drawRoundRect(bx + 1, by + 1, bw - 2, bh - 2, 15, ac);
+
+  // 标题栏 + 右上角关闭按钮
+  uiText(UF24, U_TITLE, TXT_WX_ALERT, bx + bw / 2, by + 23, UA_CENTER, UV_MID);
+  canvas.fillRect(bx + 16, by + 46, bw - 32, 1, U_LINE);
+  int ccx = L.closeX + WXP_CLOSE_S / 2, ccy = L.closeY + WXP_CLOSE_S / 2;
+  canvas.fillRoundRect(L.closeX, L.closeY, WXP_CLOSE_S, WXP_CLOSE_S, 9, U_IN);
+  canvas.drawRoundRect(L.closeX, L.closeY, WXP_CLOSE_S, WXP_CLOSE_S, 9, U_LINE);
+  int r = 7;
+  for (int d = 0; d < 2; ++d) {
+    canvas.drawLine(ccx - r + d, ccy - r, ccx + r + d, ccy + r, U_TEXT);
+    canvas.drawLine(ccx - r + d, ccy + r, ccx + r + d, ccy - r, U_TEXT);
+  }
+
+  uiDrawWxPopBody(L);
+}
+
+// 弹框滚动时只重绘正文区域 (弹框边框/标题栏保持不动), 然后再整屏刷出, 避免整页重绘卡顿
+static void uiWxPopupScrollRedraw() {
+  if (!uiWxPopupOpen()) return;
+  WxPopLayout L;
+  wxPopLayout(L);
+  int maxScroll = L.contentH - L.bodyH;
+  if (maxScroll < 0) maxScroll = 0;
+  if (gWxAlertScroll > maxScroll) gWxAlertScroll = maxScroll;
+  if (gWxAlertScroll < 0) gWxAlertScroll = 0;
+  canvas.fillRect(L.boxX + 12, L.bodyY - 2, L.boxW - 24, L.bodyH + 4, U_CARD);
+  uiDrawWxPopBody(L);
+  flushCanvas();
 }
 
 // ============================ 第 3 页: 万年历 ============================
@@ -1301,6 +1619,17 @@ static void uiRender() {
   else if (gUiPage == 2) uiDrawWeatherPage();
   else                   uiDrawCalendarPage();
   uiDrawFooter();
+  if (gUiPage == 2 && gWxAlertOpen) {
+    if (gOtaUiActive || !wxView.valid || wxView.alertN == 0 || !wxView.alertTitle.length()) {
+      gWxAlertOpen = false;                 // 数据失效/进入升级: 自动关闭弹框
+      gWxAlertScroll = 0;
+      wxPopClear();
+    } else {
+      uiDrawWxAlertPopup();                 // 天气预警弹框叠加在天气页之上
+    }
+  } else if (gUiPage != 2) {
+    if (gWxAlertOpen) { gWxAlertOpen = false; gWxAlertScroll = 0; wxPopClear(); }   // 离开天气页自动关闭弹框
+  }
   if (gOtaUiActive) uiDrawOtaOverlay();     // 升级中: 叠加进度卡片
   if (gDataMux) xSemaphoreGive(gDataMux);
   gDbgDrawUs = micros() - tDraw0;
@@ -1335,7 +1664,12 @@ static void uiSetPage(uint8_t p) {
   if (gUiScreen != UI_SCR_DASH || gOtaUiActive) return;   // 升级中不切页
   if (p >= UI_PAGES) p = UI_PAGES - 1;
   uiMarkActivity();
-  if (p == gUiPage) return;
+  bool hadPopup = gWxAlertOpen;
+  if (hadPopup) { gWxAlertOpen = false; gWxAlertScroll = 0; wxPopClear(); }   // 切换页面时自动关闭预警弹框
+  if (p == gUiPage) {
+    if (hadPopup) uiRender();
+    return;
+  }
   gUiPage = p;
   uiRender();
 }
