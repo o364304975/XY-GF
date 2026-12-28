@@ -1323,7 +1323,7 @@ static void pollWeather() {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.8";
+static const char FW_VERSION[] = "V0.0.9";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -1401,8 +1401,8 @@ static String            gVoiceSpokeStamp = "";   // "YYYYMMDDHHMM" 已播报过
 static constexpr int VOICE_SEQ_MAX = 48;
 struct VoiceJob { uint8_t n; uint8_t seq[VOICE_SEQ_MAX]; };
 
-// 懒初始化 I2S: 启动阶段不初始化/不使能 I2S (功放一直保持安静, 不会因浮空引脚或空转欠载产生咔咔声),
-// 只有真正要播报时才初始化并使能, 播报结束后 disable 通道让功放回到静音。
+// I2S 初始化 (语音任务启动时调用一次): 本板功放 NS4168 必须先收到有效 I2S 时钟才会进入正常静态,
+// 所以由 voiceAmpPrime() 在上电时先送一段静音完成初始化; 之后每次播报结束 disable 通道即可。
 static bool voiceI2sInit() {
   if (gVoiceI2S) return true;
   i2s_chan_config_t cc = {};
@@ -1508,9 +1508,22 @@ static void voicePlaySeq(const uint8_t* seq, int n) {
   i2s_channel_disable(gVoiceI2S);
 }
 
+// 上电预偏置: NS4168 在从未收到 I2S 时钟时输出端停在异常静态 (实测喇叭两端有约 1.7V 直流压差),
+// 收到过有效时钟/播报一次之后才会回到正常静态 (两端对地 2.5V 共模、喇叭两端 0V 差分)。
+// 这里在语音任务启动时先送 1.2s 静音让功放完成初始化, 避免上电到首次播报前喇叭两端一直带着 1.7V 直流。
+static void voiceAmpPrime() {
+  if (!voiceI2sInit()) return;
+  if (i2s_channel_enable(gVoiceI2S) != ESP_OK) return;
+  voiceWriteSilence(480);                 // 填满 DMA 首段, I2S 时钟开始连续输出
+  vTaskDelay(pdMS_TO_TICKS(1200));        // 覆盖 NS4168 上电/NCN 释放时间 (tRL 约 1.1s), DMA 自动补零保持静音
+  i2s_channel_disable(gVoiceI2S);
+  Serial.println("[VOICE] amp prime done (idle bias settled)");
+}
+
 // 独立语音播报任务 (Core 0): 与主循环的页面重绘/网页请求/网络任务完全解耦, 不会中途断音
 static void voiceTask(void*) {
   VoiceJob job;
+  voiceAmpPrime();              // 先让功放进入正常静态 (喇叭两端 0V 差分), 再等播报任务
   for (;;) {
     if (xQueueReceive(gVoiceQueue, &job, portMAX_DELAY) != pdTRUE) continue;
     voicePlaySeq(job.seq, job.n);
@@ -1520,7 +1533,7 @@ static void voiceTask(void*) {
 
 static bool voiceBegin() {
   if (gVoiceQueue) return gVoiceReady;
-  // 注意: 这里不初始化 I2S, 也不接管 I2S 引脚 (setup 开头已把三脚拉低), 启动全程功放安静无咔咔声
+  // 注意: 这里只建队列和任务; I2S 由语音任务启动后 voiceAmpPrime() 初始化并预送静音 (setup 开头已把三脚拉低)
   gVoiceQueue = xQueueCreate(2, sizeof(VoiceJob));
   if (!gVoiceQueue) {
     Serial.println("[VOICE] queue alloc fail");
@@ -1533,7 +1546,7 @@ static bool voiceBegin() {
     return false;
   }
   gVoiceReady = true;
-  Serial.printf("[VOICE] ready: BCLK=%d LRC=%d DOUT=%d (I2S init on first play), %d Hz u-law, clips=%d, %u bytes\n",
+  Serial.printf("[VOICE] ready: BCLK=%d LRC=%d DOUT=%d (amp primed at boot), %d Hz u-law, clips=%d, %u bytes\n",
                 I2S_BCLK, I2S_LRC, I2S_DOUT, VOICE_SAMPLE_RATE, (int)V_COUNT, (unsigned)sizeof(VOICE_DATA));
   return true;
 }
