@@ -1323,7 +1323,7 @@ static void pollWeather() {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.9";
+static const char FW_VERSION[] = "V0.0.10";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -1393,6 +1393,7 @@ static void lightService(bool force) {
 #include "voice_data.h"
 
 static i2s_chan_handle_t gVoiceI2S = nullptr;
+static bool              gVoiceI2sOn = false;     // I2S 通道已使能 (常开)
 static bool              gVoiceReady = false;     // 语音模块可用 (队列 + 播报任务已就绪)
 static bool              gVoicePlaying = false;   // 已入队/正在播报
 static QueueHandle_t     gVoiceQueue = nullptr;
@@ -1401,8 +1402,11 @@ static String            gVoiceSpokeStamp = "";   // "YYYYMMDDHHMM" 已播报过
 static constexpr int VOICE_SEQ_MAX = 48;
 struct VoiceJob { uint8_t n; uint8_t seq[VOICE_SEQ_MAX]; };
 
-// I2S 初始化 (语音任务启动时调用一次): 本板功放 NS4168 必须先收到有效 I2S 时钟才会进入正常静态,
-// 所以由 voiceAmpPrime() 在上电时先送一段静音完成初始化; 之后每次播报结束 disable 通道即可。
+// I2S 初始化 (语音任务启动时调用一次) + 使能: 本板功放 NS4168 的 CTRL 硬件常使能 (常选右声道),
+// 它靠 I2S 时钟驱动内部 DAC/PDM 调制器; 一旦停掉 BCLK (i2s_channel_disable) 功放就进入无时钟
+// 异常静态: 上电未播报前实测喇叭两端 1.7V 直流压差, 停钟后虽为 0V 差分但仍从喇叭听到电流声。
+// 因此 I2S 通道上电初始化后一直保持使能, DMA 自动补零持续输出静音 (8kHz 16bit 单声道,
+// BCLK 256kHz, 功耗可忽略), 功放始终停在正常静态 (2.5V 共模 / 0V 差分 / 无底噪)。
 static bool voiceI2sInit() {
   if (gVoiceI2S) return true;
   i2s_chan_config_t cc = {};
@@ -1494,30 +1498,34 @@ static void voiceWriteSilence(int samples) {
   }
 }
 
-// 播放整段播报序列: 使能通道 -> 预填静音 -> 逐片段连播 -> 排空静音 -> 关闭通道 (功放回到安静)
-static void voicePlaySeq(const uint8_t* seq, int n) {
-  if (!voiceI2sInit()) return;
+// 使能 I2S 通道 (只做一次, 之后常开不关闭)
+static bool voiceI2sStart() {
+  if (gVoiceI2sOn) return true;
+  if (!voiceI2sInit()) return false;
   if (i2s_channel_enable(gVoiceI2S) != ESP_OK) {
     Serial.println("[VOICE] i2s enable failed");
-    return;
+    return false;
   }
-  voiceWriteSilence(480);              // 30ms 预静音: 填 DMA + 让功放稳定后再出声音
-  for (int i = 0; i < n; ++i) voicePlayClip(seq[i]);
-  // 末尾静音要盖过整个 DMA 缓冲 (8*480=3840 样本) + 60ms, 保证最后一句完整播完再停时钟
-  voiceWriteSilence(6 * 480 + 960);   // 6*480 样本 DMA 深度 + 60ms
-  i2s_channel_disable(gVoiceI2S);
+  gVoiceI2sOn = true;
+  return true;
 }
 
-// 上电预偏置: NS4168 在从未收到 I2S 时钟时输出端停在异常静态 (实测喇叭两端有约 1.7V 直流压差),
-// 收到过有效时钟/播报一次之后才会回到正常静态 (两端对地 2.5V 共模、喇叭两端 0V 差分)。
-// 这里在语音任务启动时先送 1.2s 静音让功放完成初始化, 避免上电到首次播报前喇叭两端一直带着 1.7V 直流。
+// 播放整段播报序列: 预填静音 -> 逐片段连播 -> 末尾排空静音; 通道保持使能, 之后 DMA 自动补零继续静音
+static void voicePlaySeq(const uint8_t* seq, int n) {
+  if (!voiceI2sStart()) return;
+  voiceWriteSilence(480);              // 30ms 预静音: 填 DMA + 让功放稳定后再出声音
+  for (int i = 0; i < n; ++i) voicePlayClip(seq[i]);
+  // 末尾静音要盖过整个 DMA 缓冲 (6*480=2880 样本) + 60ms, 保证最后一句完整播完 (写完后 DMA 自动续零)
+  voiceWriteSilence(6 * 480 + 960);
+}
+
+// 上电预偏置: 使能 I2S 并送 1.2s 静音 (DMA 自动补零保持静音时钟), 让 NS4168 完成上电/NCN 释放
+// (tRL 约 1.1s) 进入正常静态; 之后不关通道, 空闲期间 BCLK/LRC 持续、数据为 0 -> 无电流声。
 static void voiceAmpPrime() {
-  if (!voiceI2sInit()) return;
-  if (i2s_channel_enable(gVoiceI2S) != ESP_OK) return;
-  voiceWriteSilence(480);                 // 填满 DMA 首段, I2S 时钟开始连续输出
-  vTaskDelay(pdMS_TO_TICKS(1200));        // 覆盖 NS4168 上电/NCN 释放时间 (tRL 约 1.1s), DMA 自动补零保持静音
-  i2s_channel_disable(gVoiceI2S);
-  Serial.println("[VOICE] amp prime done (idle bias settled)");
+  if (!voiceI2sStart()) return;
+  voiceWriteSilence(480);
+  vTaskDelay(pdMS_TO_TICKS(1200));
+  Serial.println("[VOICE] amp prime done, idle clock kept running (zero data)");
 }
 
 // 独立语音播报任务 (Core 0): 与主循环的页面重绘/网页请求/网络任务完全解耦, 不会中途断音
