@@ -104,7 +104,7 @@ esptool --chip esp32s3 -p COM19 -b 460800 write_flash 0x10000 firmware/release/s
 
 ```json
 {
-  "version": "V0.0.13",
+  "version": "V0.0.14",
   "file": "firmware/release/solar_display_jc8048w550_app.bin"
 }
 ```
@@ -112,6 +112,7 @@ esptool --chip esp32s3 -p COM19 -b 460800 write_flash 0x10000 firmware/release/s
 - 版本号格式：点分数字，如 `2026.12.25.3`；仅当远端版本 **大于** 当前固件版本时升级。
 - 下载源按顺序自动尝试镜像：`cdn.jsdelivr.net` → `ghproxy.net` → `raw.githubusercontent.com`。
 - 升级包必须是 **应用固件**（`*_app.bin`，不是 merged.bin），写入另一个 OTA 分区后自动重启生效。
+- `/api/sysinfo` 附带运行诊断：`chg_raw`（IO12 外接电检测脚实时电平）、`chg_evt`（插拔切换次数）、`chg_last_s`（距上次切换秒数）、`rst_reason`（本次复位原因）、`boot_cnt`（NVS 累计启动次数）。
 
 ## WEB 接口（部分）
 

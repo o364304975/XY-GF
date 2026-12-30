@@ -1342,9 +1342,31 @@ static constexpr int   CHG_DET_PIN = 12;
 static bool     gChgRaw    = false;  // 去抖后的检测脚电平
 static uint8_t  gChgCnt    = 0;
 static uint32_t gChgLastMs = 0;
+static uint32_t gChgEvt    = 0;      // 插拔电源状态切换次数 (诊断)
+static uint32_t gChgChgMs  = 0;      // 最近一次切换时刻
+// 复位诊断: 记录本次启动的复位原因与累计启动次数 (NVS), 用于排查拔掉外接电时设备重启
+static int      gRstReason = -1;
+static uint32_t gBootCnt   = 0;
+static const char* rstReasonStr(int r) {
+  switch (r) {
+    case 1: return "POWERON";
+    case 2: return "EXT_PIN";
+    case 3: return "SW";
+    case 4: return "PANIC";
+    case 5: return "INT_WDT";
+    case 6: return "TASK_WDT";
+    case 7: return "WDT";
+    case 8: return "DEEPSLEEP";
+    case 9: return "BROWNOUT";
+    case 10: return "SDIO";
+    case 11: return "USB_UART";
+    case 12: return "JTAG";
+    default: return "UNKNOWN";
+  }
+}
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.13";
+static const char FW_VERSION[] = "V0.0.14";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -1385,7 +1407,13 @@ static void batChgPoll() {
   bool hi = (digitalRead(CHG_DET_PIN) == HIGH);
   if (hi == gChgRaw) { if (gChgCnt < 3) gChgCnt++; }
   else { gChgRaw = hi; gChgCnt = 1; }
-  gBatChg = (gChgCnt >= 3 && gChgRaw) ? 1 : 0;
+  uint8_t nv = (gChgCnt >= 3 && gChgRaw) ? 1 : 0;
+  if (nv != gBatChg) {
+    gBatChg = nv;
+    gChgEvt++;
+    gChgChgMs = now;
+    Serial.printf("[CHG] %s (io%d=%d, evt#%u)\n", gBatChg ? "PLUG" : "UNPLUG", CHG_DET_PIN, (int)gChgRaw, (unsigned)gChgEvt);
+  }
 }
 
 // ============================ 背光亮度 (LEDC PWM) ============================
@@ -3123,6 +3151,10 @@ static void handleSysInfo() {
   doc["bat_pct"]   = gBatOk ? gBatPct : -1;
   doc["bat_chg"]   = gBatOk ? (int)gBatChg : 0;
   doc["chg_raw"]   = (int)digitalRead(CHG_DET_PIN);
+  doc["chg_evt"]   = gChgEvt;
+  doc["chg_last_s"]= gChgChgMs ? (int)((millis() - gChgChgMs) / 1000) : -1;
+  doc["rst_reason"]= rstReasonStr(gRstReason);
+  doc["boot_cnt"]  = gBootCnt;
   const esp_partition_t* rp = esp_ota_get_running_partition();
   if (rp) { doc["part"] = rp->label; doc["part_size"] = rp->size; doc["part_addr"] = (uint32_t)rp->address; }
   const esp_partition_t* np = esp_ota_get_next_update_partition(nullptr);
@@ -3433,6 +3465,18 @@ void setup() {
   gOtaMux   = xSemaphoreCreateMutex();
   gLoopTask = xTaskGetCurrentTaskHandle();
   loadConfig();
+  // 复位诊断: 读本次复位原因并累计启动次数 (NVS)
+  gRstReason = (int)esp_reset_reason();
+  {
+    Preferences dp;
+    if (dp.begin("diag", false)) {
+      gBootCnt = dp.getUInt("boots", 0) + 1;
+      dp.putUInt("boots", gBootCnt);
+      dp.putInt("last_rst", gRstReason);
+      dp.end();
+    }
+  }
+  Serial.printf("[BOOT] #%u rst=%s(%d)\n", (unsigned)gBootCnt, rstReasonStr(gRstReason), gRstReason);
   if (!cfg.wKey.length() || !cfg.wCity.length()) wxSetError("未配置");
 
   lightBegin();                          // 背光 LEDC PWM (先熄灭, 首帧画好再点亮)
