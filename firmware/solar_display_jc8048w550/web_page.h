@@ -1210,7 +1210,9 @@ function renderSys(s){
     ['程序占用',fmtSize(s.sketch_size)+'（还可写 '+fmtSize(s.sketch_free)+'）'],
     ['分区',(s.part||'-')+' '+fmtSize(s.part_size)+(s.nextpart?(' → 备用 '+s.nextpart):'')],
     ['Wi-Fi / IP',s.ip?(s.ip+' · '+s.rssi+' dBm'):'未连接'],
-    ['MAC',s.mac||'-'],['SDK',s.sdk||'-'],['运行时间',fmtUptime(s.uptime)]
+    ['MAC',s.mac||'-'],['SDK',s.sdk||'-'],
+    ['设备电池',(s.bat_pct>=0?(s.bat_pct+'% · '+(s.bat_mv/1000).toFixed(2)+'V'+(s.bat_chg?' · 充电中':'')):'未检测')],
+    ['运行时间',fmtUptime(s.uptime)]
   ];
   var h='';
   for(var i=0;i<items.length;i++)h+='<div class="sysitem"><div class="k">'+esc(items[i][0])+'</div><div class="v">'+esc(items[i][1])+'</div></div>';

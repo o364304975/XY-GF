@@ -1322,10 +1322,59 @@ static void pollWeather() {
   Serial.printf("[WX] fail: %s\n", lastErr.c_str());
 }
 
+// ============================ 设备自身锂电池采样 (IO10 / ADC1_CH9) ============================
+// 硬件: BAT+ -- R32 33K --(分压中点)-- R33 100K -- GND, 分压比 100/133 = 0.752;
+// 原 R31 空位把中点接到 IO17, 已改为飞线到 IO10 (TF_CS, 本固件未用 SD 卡; IO10 属 ADC1, 不受 Wi-Fi 影响).
+// 4.2V 满电 -> 3.16V 略超 12dB 衰减满量程 (~3.1V), 顶部会轻微削顶, 所以 >=4.12V 一律按 100% 计.
+static constexpr int   BAT_ADC_PIN = 10;
+static constexpr float BAT_DIV_K   = 133.0f / 100.0f;    // BAT = pin * 1.33
+static bool     gBatOk   = false;    // 已采到有效电压
+static float    gBatV    = 0.0f;     // 平滑后的电池电压 V
+static int      gBatPct  = -1;       // 0~100
+static uint8_t  gBatChg  = 0;        // 0 电池供电, 1 充电中 (电压持续上升)
+
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.10";
+static const char FW_VERSION[] = "V0.0.11";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
+
+// 电压 -> 锂电电量 (静置电压曲线, 分段线性)
+static int batPctFromV(float v) {
+  static const float tv[] = { 4.12f, 4.06f, 4.00f, 3.93f, 3.87f, 3.82f, 3.78f, 3.74f, 3.70f, 3.66f, 3.62f, 3.56f, 3.48f, 3.38f, 3.25f };
+  static const int   tp[] = { 100,   95,    88,    80,    72,    65,    58,    50,    43,    35,    28,    18,    10,    5,     0    };
+  const int n = (int)(sizeof(tv) / sizeof(tv[0]));
+  if (v >= tv[0]) return 100;
+  if (v <= tv[n - 1]) return 0;
+  for (int i = 1; i < n; ++i) {
+    if (v >= tv[i]) {
+      float f = (v - tv[i]) / (tv[i - 1] - tv[i]);
+      return (int)(tp[i] + f * (tp[i - 1] - tp[i]) + 0.5f);
+    }
+  }
+  return 0;
+}
+
+// 每 5 秒采一次: 一阶平滑 + 最近 2 分钟趋势判断充电 (板上无 VBUS 检测脚, 只能靠电压上升间接判断)
+static void batSample() {
+  static uint32_t lastMs = 0;
+  static float    hist[24];
+  static uint8_t  hn = 0, hi = 0;
+  uint32_t now = millis();
+  if (lastMs && now - lastMs < 5000) return;
+  lastMs = now;
+  int mv = analogReadMilliVolts(BAT_ADC_PIN);
+  float v = mv * BAT_DIV_K / 1000.0f;
+  if (!gBatOk) { gBatV = v; gBatOk = true; hn = 0; hi = 0; }
+  else gBatV = gBatV * 0.65f + v * 0.35f;
+  float old = (hn >= 24) ? hist[hi] : gBatV;   // 2 分钟前的平滑电压
+  hist[hi] = gBatV;
+  hi = (uint8_t)((hi + 1) % 24);
+  if (hn < 24) hn++;
+  float dv = gBatV - old;
+  if (gBatChg) { if (dv < 0.004f) gBatChg = 0; }        // 停涨 -> 回到放电
+  else         { if (dv > 0.012f) gBatChg = 1; }        // 2 分钟涨超 12mV -> 充电中
+  gBatPct = batPctFromV(gBatV);
+}
 
 // ============================ 背光亮度 (LEDC PWM) ============================
 // PIN_LCD_BL=2, 20kHz 10bit; 亮度 0~100% (0=背光关闭), 夜晚时段自动切换到夜间亮度
@@ -1990,6 +2039,10 @@ static void handleStatus() {
   doc["devcount"] = cfg.devCount;
   doc["ntp"]      = clockValid();
   doc["stale_thr"] = DATA_STALE_SEC;
+  // 设备自身锂电池 (IO10 采样): 电压 mV / 电量 % / 充电中 (靠电压上升间接判断)
+  doc["bat_mv"]   = gBatOk ? (int)(gBatV * 1000.0f + 0.5f) : 0;
+  doc["bat_pct"]  = gBatOk ? gBatPct : -1;
+  doc["bat_chg"]  = gBatOk ? (int)gBatChg : 0;
   // 界面: 默认屏 / 超时返回
   doc["defpage"]  = cfg.defaultPage;
   doc["idlemin"]  = cfg.idleMin;
@@ -3054,6 +3107,9 @@ static void handleSysInfo() {
   doc["ip"]        = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String("");
   doc["rssi"]      = WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0;
   doc["ntp"]       = clockValid();
+  doc["bat_mv"]    = gBatOk ? (int)(gBatV * 1000.0f + 0.5f) : 0;
+  doc["bat_pct"]   = gBatOk ? gBatPct : -1;
+  doc["bat_chg"]   = gBatOk ? (int)gBatChg : 0;
   const esp_partition_t* rp = esp_ota_get_running_partition();
   if (rp) { doc["part"] = rp->label; doc["part_size"] = rp->size; doc["part_addr"] = (uint32_t)rp->address; }
   const esp_partition_t* np = esp_ota_get_next_update_partition(nullptr);
@@ -3375,6 +3431,11 @@ void setup() {
   }
   lightService(true);                    // 首帧黑屏已刷好, 点亮到目标亮度
   touchBegin();
+  // 设备自身锂电池采样脚 (IO10 / ADC1_CH9, 33K/100K 分压): 12dB 衰减 + 校准读数
+  pinMode(BAT_ADC_PIN, INPUT);
+  analogSetPinAttenuation(BAT_ADC_PIN, ADC_11db);
+  batSample();
+  Serial.printf("[BAT] adc io%d: %.2fV %d%%\n", BAT_ADC_PIN, gBatV, gBatPct);
   bool voiceOk = voiceBegin();
   Serial.printf("[SYS] panel=%s ui=%s voice=%s psram=%u heap=%u\n",
                 panelOk ? "ok" : "FAIL", uiOk ? "ok" : "FAIL", voiceOk ? "ok" : "FAIL",
@@ -3452,6 +3513,16 @@ void loop() {
   if (now - lastLightMs >= 1000) {
     lastLightMs = now;
     lightService(false);
+  }
+
+  // 设备自身锂电池采样 (每 5 秒): 电量/充电状态变化时重绘看板 (底部右侧电量)
+  {
+    static int lastPct = -2; static uint8_t lastChg = 2;
+    batSample();
+    if (gBatOk && gUiScreen == UI_SCR_DASH && !gOtaUiActive && (gBatPct != lastPct || gBatChg != lastChg)) {
+      lastPct = gBatPct; lastChg = gBatChg;
+      if (!gNetDirty && !gWxDirty) uiRender();
+    }
   }
 
   // 语音: 试听优先, 其余按定时表检查 (每 0.4 秒)
