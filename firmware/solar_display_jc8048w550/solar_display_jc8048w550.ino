@@ -1363,14 +1363,15 @@ static const char* rstReasonStr(int r) {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.15";
+static const char FW_VERSION[] = "V0.0.16";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
 // 电压 -> 锂电电量 (静置电压曲线, 分段线性)
 static int batPctFromV(float v) {
-  static const float tv[] = { 4.12f, 4.06f, 4.00f, 3.93f, 3.87f, 3.82f, 3.78f, 3.74f, 3.70f, 3.66f, 3.62f, 3.56f, 3.48f, 3.38f, 3.25f };
-  static const int   tp[] = { 100,   95,    88,    80,    72,    65,    58,    50,    43,    35,    28,    18,    10,    5,     0    };
+  // 满电平台 4.10~4.16V: 顶部阈值降到 4.08V, 避免在 4.12V 附近 99%/100% 来回跳
+  static const float tv[] = { 4.08f, 4.04f, 4.00f, 3.93f, 3.87f, 3.82f, 3.78f, 3.74f, 3.70f, 3.66f, 3.62f, 3.56f, 3.48f, 3.38f, 3.25f };
+  static const int   tp[] = { 100,   96,    90,    80,    72,    65,    58,    50,    43,    35,    28,    18,    10,    5,     0    };
   const int n = (int)(sizeof(tv) / sizeof(tv[0]));
   if (v >= tv[0]) return 100;
   if (v <= tv[n - 1]) return 0;
@@ -1393,7 +1394,14 @@ static void batSample() {
   float v = mv * BAT_DIV_K / 1000.0f;
   if (!gBatOk) { gBatV = v; gBatOk = true; }
   else gBatV = gBatV * 0.65f + v * 0.35f;
-  gBatPct = batPctFromV(gBatV);
+  int np = batPctFromV(gBatV);
+  if (gBatPct < 0) {
+    gBatPct = np;
+  } else if (np != gBatPct) {
+    // 迟滞 20mV: 电量跨过分段点后要再走 20mV 才更新, 防止在阈值附近来回跳 1%
+    int ph = batPctFromV(gBatV + (np < gBatPct ? 0.02f : -0.02f));
+    if (np < gBatPct ? (ph < gBatPct) : (ph > gBatPct)) gBatPct = np;
+  }
 }
 
 // 外接电源检测脚: 每 250ms 读一次, 连续 3 次一致才切换状态 (约 0.75s 去抖)
