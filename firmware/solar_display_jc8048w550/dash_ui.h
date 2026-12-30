@@ -507,7 +507,6 @@ static void uiOnlineStats(int& live, int& tot) {
 // 顶部状态栏: 左侧显示 日期 / 星期 / 时间 (按空间自适应字号), 右侧状态胶囊 (在线台数/更新时间 等)
 static void uiTopBar(const char* overrideStat, uint16_t overrideCol) {
   canvas.fillRect(0, 0, UI_W, 52, U_BG);
-  canvas.fillRect(0, 0, 6, 52, U_ACC);
 
   // ---- 右侧状态胶囊 (先算宽度, 用于左区可用空间) ----
   String s; uint16_t col;
