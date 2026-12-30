@@ -1334,7 +1334,7 @@ static int      gBatPct  = -1;       // 0~100
 static uint8_t  gBatChg  = 0;        // 0 电池供电, 1 充电中 (电压持续上升)
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.11";
+static const char FW_VERSION[] = "V0.0.12";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 

@@ -530,33 +530,40 @@ static void uiTopBar(const char* overrideStat, uint16_t overrideCol) {
   }
   int tw = uiTextW(UF20, s);
   int pw = tw + 30, ph = 34;
-  int px = UI_W - 22 - pw, py = (52 - ph) / 2;
+  int py = (52 - ph) / 2;
+
+  // ---- 最右侧: 设备自身锂电池 (IO10 采样) — 百分比直接显示在电池图标内, 充电时左侧显示闪电 ----
+  // 电量/充电状态变化由 loop 触发整页重绘
+  const int batBodyW = 58, batBodyH = 26;
+  int batW = 0, bpx = UI_W - 22;
+  if (gBatOk) {
+    batW = 10 + (gBatChg ? 14 + 4 : 0) + batBodyW + 4 + 10;   // 内边距 + [闪电] + 电池体 + 正极 + 内边距
+    bpx = UI_W - 22 - batW;
+  }
+  int px = gBatOk ? (bpx - 8 - pw) : (UI_W - 22 - pw);        // 在线状态胶囊在电池左侧
   canvas.fillRoundRect(px, py, pw, ph, 17, U_CARD);
   canvas.drawRoundRect(px, py, pw, ph, 17, col);
   uiText(UF20, col, s, px + pw / 2, py + ph / 2, UA_CENTER, UV_MID);
 
-  // ---- 右侧状态胶囊左边: 设备自身锂电池 (IO10 采样) 电量 + 充电状态 ----
-  // 横向: [电池图标] 85% 4.02V [充电中]; 电量变化由 loop 触发整页重绘
-  int batLeft = px;                       // 顶栏左侧日期/时间可用的右边界
   if (gBatOk) {
-    char b[48];
-    if (gBatChg) snprintf(b, sizeof(b), "%d%% %.2fV %s", gBatPct, gBatV, TXT_UI_CHG);
-    else         snprintf(b, sizeof(b), "%d%% %.2fV", gBatPct, gBatV);
-    String bs(b);
-    int btw = uiTextW(UF16, bs);
-    const int icW = 26, icH = 14, igap = 5;
-    int bw = 10 + icW + igap + btw + 12;
-    int bx = px - 8 - bw;
-    batLeft = bx;
-    canvas.fillRoundRect(bx, py, bw, ph, 17, U_CARD);
-    canvas.drawRoundRect(bx, py, bw, ph, 17, U_LINE);
+    canvas.fillRoundRect(bpx, py, batW, ph, 17, U_CARD);
+    canvas.drawRoundRect(bpx, py, batW, ph, 17, U_LINE);
+    int cx = bpx + 10, iy = 52 / 2;
+    if (gBatChg) {
+      // 闪电 (两颗三角拼成, 不依赖字库): 充电中
+      canvas.fillTriangle(cx + 9, iy - 9, cx + 2, iy + 1, cx + 8, iy + 1, U_WARN);
+      canvas.fillTriangle(cx + 5, iy + 9, cx + 12, iy - 1, cx + 6, iy - 1, U_WARN);
+      cx += 14 + 4;
+    }
     uint16_t bcol = (gBatPct <= 20) ? U_ERR : ((gBatPct <= 40) ? U_WARN : U_OK);
-    int ix = bx + 10, iy = 52 / 2;
-    canvas.drawRoundRect(ix, iy - icH / 2, icW, icH, 3, U_MUT);
-    canvas.fillRect(ix + icW + 1, iy - 3, 3, 6, U_MUT);
-    int fillW = (icW - 4) * gBatPct / 100;
-    if (fillW > 0) canvas.fillRoundRect(ix + 2, iy - icH / 2 + 2, fillW, icH - 4, 1, bcol);
-    uiText(UF16, bcol, bs, ix + icW + igap, iy, UA_LEFT, UV_MID);
+    int by = iy - batBodyH / 2;
+    canvas.drawRoundRect(cx, by, batBodyW, batBodyH, 5, U_MUT);
+    canvas.fillRect(cx + batBodyW + 1, iy - 5, 4, 10, U_MUT);   // 正极帽
+    int fillW = (batBodyW - 4) * gBatPct / 100;
+    if (fillW > 0) canvas.fillRoundRect(cx + 2, by + 2, fillW, batBodyH - 4, 3, bcol);
+    String ps = String(gBatPct) + "%";
+    // 电量过半时数字压在彩色填充上 -> 深色字; 否则浅色字
+    uiText(UF16, (gBatPct >= 60) ? U_IN : U_TEXT, ps, cx + batBodyW / 2, iy, UA_CENTER, UV_MID);
   }
 
   // ---- 左侧: 日期 星期 时间 (取消原标题) ----
@@ -576,7 +583,7 @@ static void uiTopBar(const char* overrideStat, uint16_t overrideCol) {
     parts[n] = "等待网络对时"; cols[n++] = U_MUT;
   }
   // 按可用宽度分割空间: 尽量用大字号, 放不下依次缩小
-  int availW = batLeft - 8 - 18;
+  int availW = px - 8 - 18;
   static const UiFontId TF[3] = { UF30, UF24, UF20 };
   UiFontId tf = UF20;
   for (int k = 0; k < 3; ++k) {
@@ -592,20 +599,20 @@ static void uiTopBar(const char* overrideStat, uint16_t overrideCol) {
   if (n > 1) {
     for (int i = 0; i < n - 1; ++i) {
       int wpart = uiTextW(tf, parts[i]);
-      if (x + wpart > batLeft - 8) break;
+      if (x + wpart > px - 8) break;
       uiText(tf, cols[i], parts[i], x, 26, UA_LEFT, UV_MID);
       x += wpart + gap;
     }
     int back = x - gap;               // 星期右缘
-    int rightLim = batLeft - 6;       // 状态胶囊/电池胶囊左缘 (留 6px 间距)
+    int rightLim = px - 6;            // 状态胶囊左缘 (留 6px 间距)
     int cx = (back + rightLim) / 2;   // 时间居中位置
     if (cx - lastW / 2 >= back + gap / 2 && cx + lastW / 2 <= rightLim) {
       uiText(tf, cols[n - 1], parts[n - 1], cx, 26, UA_CENTER, UV_MID);
-    } else if (x + lastW <= batLeft - 8) {
+    } else if (x + lastW <= px - 8) {
       uiText(tf, cols[n - 1], parts[n - 1], x, 26, UA_LEFT, UV_MID);
     }
   } else {
-    if (x + lastW <= batLeft - 8) uiText(tf, cols[0], parts[0], x, 26, UA_LEFT, UV_MID);
+    if (x + lastW <= px - 8) uiText(tf, cols[0], parts[0], x, 26, UA_LEFT, UV_MID);
   }
   canvas.fillRect(0, 52, UI_W, 1, U_LINE);
 }
