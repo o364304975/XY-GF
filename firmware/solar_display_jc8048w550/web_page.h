@@ -368,12 +368,8 @@ button.ghost.danger{border-color:#7f1d1d;color:#f87171}
     <div class="card cfg">
       <h2>语音播报</h2>
       <div class="swrow">
-        <div class="swl"><b>定时播报天气</b><span>总开关：关闭后不会按时间自动播报</span></div>
+        <div class="swl"><b>定时播报</b><span>总开关：关闭后不会按时间自动播报</span></div>
         <div class="swb"><button class="ghost" id="btnVoiceOn" type="button">已开启</button></div>
-      </div>
-      <div class="swrow">
-        <div class="swl"><b>语音静音</b><span>静音后所有定时播报都不出声（开关与时间设置保留）</span></div>
-        <div class="swb"><button class="ghost" id="btnVoiceMute" type="button">未静音</button></div>
       </div>
       <label for="voiceVol">播报音量（0~100%）<span id="voiceVolVal" class="vnum">80%</span></label>
       <input id="voiceVol" type="range" min="0" max="100" step="1" value="80">
@@ -385,7 +381,7 @@ button.ghost.danger{border-color:#7f1d1d;color:#f87171}
         <button class="ghost" id="btnVoiceTest" type="button">试听播报</button>
       </div>
       <div class="msg" id="msgDisp"></div>
-      <div class="hint">「保存」保存夜晚定时开关/时间段、语音开关、静音、音量、播报时间等除亮度以外的所有设置；亮度拖动进度条即可实时生效并自动保存。</div>
+      <div class="hint">「保存」保存夜晚定时开关/时间段、定时播报开关、音量、播报时间等除亮度以外的所有设置；亮度拖动进度条即可实时生效并自动保存。</div>
     </div>
   </section>
 
@@ -489,7 +485,7 @@ button.ghost.danger{border-color:#7f1d1d;color:#f87171}
 var $=function(s){return document.querySelector(s)};
 var cfgLoaded=false, mode='setup', wifiList=[];
 var PAGES=['dash','data','wifi','api','weather','display','devices','sys'];
-var stNight=false, stVoiceOn=true, stMute=false, stWxBusy=false;
+var stNight=false, stVoiceOn=true, stWxBusy=false;
 
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 function trim(s){return String(s||'').replace(/^\s+|\s+$/g,'')}
@@ -861,7 +857,6 @@ function loadStatus(){
       $('#voiceTimes').value=s.voicet||'';
       stNight=!!s.nighton;
       stVoiceOn=(s.voiceon!==false);
-      stMute=!!s.voicemute;
       syncToggleBtns();
       fillRows(devs);
       /* 默认界面 / 超时返回 */
@@ -1024,11 +1019,10 @@ $('#btnProbe').onclick=function(){
 /* ---------- 天气配置 / 显示及语音 ---------- */
 function clampPct(v,def){v=parseInt(v,10);if(isNaN(v))return def;if(v<0)v=0;if(v>100)v=100;return v}
 function syncToggleBtns(){
-  var bn=$('#btnNight'), bo=$('#btnVoiceOn'), bm=$('#btnVoiceMute');
+  var bn=$('#btnNight'), bo=$('#btnVoiceOn');
   if(bn){bn.textContent=stNight?'已开启':'已关闭';bn.className='ghost'+(stNight?' on':'');}
   if($('#nightRow'))$('#nightRow').style.opacity=stNight?'1':'0.55';
   if(bo){bo.textContent=stVoiceOn?'已开启':'已关闭';bo.className='ghost'+(stVoiceOn?' on':'');}
-  if(bm){bm.textContent=stMute?'已静音':'未静音';bm.className='ghost'+(stMute?' on':'');}
 }
 function syncRangeLabels(){
   if($('#bright'))$('#brightVal').textContent=clampPct($('#bright').value,100)+'%';
@@ -1064,7 +1058,6 @@ $('#voiceVol').oninput=function(){
 };
 $('#btnNight').onclick=function(){stNight=!stNight;syncToggleBtns()};
 $('#btnVoiceOn').onclick=function(){stVoiceOn=!stVoiceOn;syncToggleBtns()};
-$('#btnVoiceMute').onclick=function(){stMute=!stMute;syncToggleBtns()};
 
 /* ---- 天气: 城市名搜索 -> 人工点选候选城市 ---- */
 var WX_CANDS=[], wxSelId='', wxSelAdm='', wxSelLon='', wxSelLat='';
@@ -1139,7 +1132,7 @@ $('#btnSaveWx').onclick=function(){
 /* 「保存」: 保存除亮度以外的所有值 (亮度已由进度条自动保存) */
 $('#btnSaveDisp').onclick=function(){
   var c={night_on:stNight, night_from:trim($('#nightFrom').value)||'22:00', night_to:trim($('#nightTo').value)||'06:00',
-         voice_on:stVoiceOn, voice_mute:stMute, voice_vol:clampPct($('#voiceVol').value,80), voice_times:trim($('#voiceTimes').value)};
+         voice_on:stVoiceOn, voice_vol:clampPct($('#voiceVol').value,80), voice_times:trim($('#voiceTimes').value)};
   if(c.voice_vol<0||c.voice_vol>100){say('msgDisp','音量应在 0~100 之间','err');return}
   if(c.voice_times){
     var parts=c.voice_times.replace(/，/g,',').replace(/[;\s]+/g,',').split(',');

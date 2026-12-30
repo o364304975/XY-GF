@@ -303,8 +303,7 @@ struct Config {
   uint16_t nightTo     = 6 * 60;    // 夜晚结束
   uint8_t  nightBright = 25;        // 夜间亮度 0~100 (%)
   // ---- 语音 ----
-  bool     voiceOn     = true;      // 定时播报开关
-  bool     voiceMute   = false;     // 静音 (临时关闭所有播报)
+  bool     voiceOn     = true;      // 定时播报总开关
   uint8_t  voiceVol    = 80;        // 播报音量 0~100 (%)
   String   voiceTimes  = "07:30,12:00,18:30";   // 播报时刻列表 "HH:MM,HH:MM"
 };
@@ -449,7 +448,6 @@ static void loadConfig() {
   cfg.nightTo     = prefs.getUShort("ngto", 6 * 60);
   cfg.nightBright = prefs.getUChar("ngbr", 25);
   cfg.voiceOn     = prefs.getBool("voiceon", true);
-  cfg.voiceMute   = prefs.getBool("mute", false);
   cfg.voiceVol    = prefs.getUChar("vvol", 80);
   cfg.voiceTimes  = prefs.getString("vtm", "07:30,12:00,18:30");
   cfg.devCount  = 0;
@@ -514,7 +512,6 @@ static void saveConfig() {
   prefs.putUShort("ngto", cfg.nightTo);
   prefs.putUChar("ngbr", cfg.nightBright);
   prefs.putBool("voiceon", cfg.voiceOn);
-  prefs.putBool("mute", cfg.voiceMute);
   prefs.putUChar("vvol", cfg.voiceVol);
   prefs.putString("vtm", cfg.voiceTimes);
   prefs.putUChar("devcnt", cfg.devCount);
@@ -1366,7 +1363,7 @@ static const char* rstReasonStr(int r) {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.14";
+static const char FW_VERSION[] = "V0.0.15";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -1842,7 +1839,7 @@ static int parseVoiceTimes(const String& s, uint16_t* out) {
   return cnt;
 }
 
-// 定时播报检查 (loop 每 ~0.4 秒调用): 到点且 voiceOn 且未静音 时播报一次
+// 定时播报检查 (loop 每 ~0.4 秒调用): 到点且 voiceOn 时播报一次
 static void voiceCheckSchedule() {
   if (!clockValid() || gVoicePlaying) return;
   time_t t = time(nullptr);
@@ -1859,8 +1856,8 @@ static void voiceCheckSchedule() {
            tv.tm_year + 1900, tv.tm_mon + 1, tv.tm_mday, tv.tm_hour, tv.tm_min);
   if (gVoiceSpokeStamp == stamp) return;
   gVoiceSpokeStamp = stamp;
-  if (!cfg.voiceOn || cfg.voiceMute) {
-    Serial.printf("[VOICE] %s scheduled but %s\n", stamp, !cfg.voiceOn ? "voice off" : "muted");
+  if (!cfg.voiceOn) {
+    Serial.printf("[VOICE] %s scheduled but voice off\n", stamp);
     return;
   }
   Serial.printf("[VOICE] schedule hit %s\n", stamp);
@@ -2110,7 +2107,6 @@ static void handleStatus() {
   doc["nightto"]     = minToHM(cfg.nightTo);
   doc["nightbright"] = cfg.nightBright;
   doc["voiceon"]     = cfg.voiceOn;
-  doc["voicemute"]   = cfg.voiceMute;
   doc["voicevol"]    = cfg.voiceVol;
   doc["voicet"]      = cfg.voiceTimes;
   doc["voicebusy"]   = gVoicePlaying;
@@ -2440,13 +2436,12 @@ static void handleBrightCfg() {
 }
 
 // 显示及语音配置 (不含亮度: 亮度由进度条拖动经 /api/bright 实时自动保存):
-// {night_on, night_from, night_to, voice_on, voice_mute, voice_vol, voice_times}
+// {night_on, night_from, night_to, voice_on, voice_vol, voice_times}
 static void handleDisplayCfg() {
   JsonDocument doc;
   if (deserializeJson(doc, server.arg("plain"))) { sendResult(400, false, "请求格式错误"); return; }
   bool nightOn    = doc["night_on"]     | false;
   bool voiceOn    = doc["voice_on"]     | false;
-  bool voiceMute  = doc["voice_mute"]   | false;
   int  voiceVol   = doc["voice_vol"]    | (int)cfg.voiceVol;
   String fstr     = doc["night_from"]   | "22:00";
   String tstr     = doc["night_to"]     | "06:00";
@@ -2496,7 +2491,6 @@ static void handleDisplayCfg() {
   cfg.nightFrom   = nf;
   cfg.nightTo     = nt;
   cfg.voiceOn     = voiceOn;
-  cfg.voiceMute   = voiceMute;
   cfg.voiceVol    = (uint8_t)voiceVol;
   cfg.voiceTimes  = norm;
   gLightPreviewUntil = 0;
