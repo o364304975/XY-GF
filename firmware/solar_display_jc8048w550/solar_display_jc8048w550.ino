@@ -1331,10 +1331,20 @@ static constexpr float BAT_DIV_K   = 133.0f / 100.0f;    // BAT = pin * 1.33
 static bool     gBatOk   = false;    // 已采到有效电压
 static float    gBatV    = 0.0f;     // 平滑后的电池电压 V
 static int      gBatPct  = -1;       // 0~100
-static uint8_t  gBatChg  = 0;        // 0 电池供电, 1 充电中 (电压持续上升)
+static uint8_t  gBatChg  = 0;        // 0 电池供电, 1 已接外接电源/充电中
+
+// 充电(外接电源)检测: 板上 IP5306 没有把充电状态/VBUS 接到 MCU, 靠电压趋势判断不可靠
+// (满电 4.1V 后电压不再上升, 插电也不显示; 而屏幕/语音负载变化会让电池电压回升, 误判成充电中导致闪电乱跳).
+// 改为硬件检测脚: USB 5V (VIN) -- 4.7K --(节点)-- 6.8K -- GND, 节点接 IO12 (P2 排座 pin3 / TF_CLK, 5V 时约 2.96V);
+// 未接线时 IO12 走内部下拉保持低电平, 不会误报; 接线后读到高电平 = 已接外接电源.
+// (不用 IO11/IO13: 实测被板上电阻上拉为高, 不能作检测脚)
+static constexpr int   CHG_DET_PIN = 12;
+static bool     gChgRaw    = false;  // 去抖后的检测脚电平
+static uint8_t  gChgCnt    = 0;
+static uint32_t gChgLastMs = 0;
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.12";
+static const char FW_VERSION[] = "V0.0.13";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -1354,26 +1364,28 @@ static int batPctFromV(float v) {
   return 0;
 }
 
-// 每 5 秒采一次: 一阶平滑 + 最近 2 分钟趋势判断充电 (板上无 VBUS 检测脚, 只能靠电压上升间接判断)
+// 每 5 秒采一次: 一阶平滑得到电池电压/电量 (充电状态改由 batChgPoll 读硬件检测脚)
 static void batSample() {
   static uint32_t lastMs = 0;
-  static float    hist[24];
-  static uint8_t  hn = 0, hi = 0;
   uint32_t now = millis();
   if (lastMs && now - lastMs < 5000) return;
   lastMs = now;
   int mv = analogReadMilliVolts(BAT_ADC_PIN);
   float v = mv * BAT_DIV_K / 1000.0f;
-  if (!gBatOk) { gBatV = v; gBatOk = true; hn = 0; hi = 0; }
+  if (!gBatOk) { gBatV = v; gBatOk = true; }
   else gBatV = gBatV * 0.65f + v * 0.35f;
-  float old = (hn >= 24) ? hist[hi] : gBatV;   // 2 分钟前的平滑电压
-  hist[hi] = gBatV;
-  hi = (uint8_t)((hi + 1) % 24);
-  if (hn < 24) hn++;
-  float dv = gBatV - old;
-  if (gBatChg) { if (dv < 0.004f) gBatChg = 0; }        // 停涨 -> 回到放电
-  else         { if (dv > 0.012f) gBatChg = 1; }        // 2 分钟涨超 12mV -> 充电中
   gBatPct = batPctFromV(gBatV);
+}
+
+// 外接电源检测脚: 每 250ms 读一次, 连续 3 次一致才切换状态 (约 0.75s 去抖)
+static void batChgPoll() {
+  uint32_t now = millis();
+  if (now - gChgLastMs < 250) return;
+  gChgLastMs = now;
+  bool hi = (digitalRead(CHG_DET_PIN) == HIGH);
+  if (hi == gChgRaw) { if (gChgCnt < 3) gChgCnt++; }
+  else { gChgRaw = hi; gChgCnt = 1; }
+  gBatChg = (gChgCnt >= 3 && gChgRaw) ? 1 : 0;
 }
 
 // ============================ 背光亮度 (LEDC PWM) ============================
@@ -3110,6 +3122,7 @@ static void handleSysInfo() {
   doc["bat_mv"]    = gBatOk ? (int)(gBatV * 1000.0f + 0.5f) : 0;
   doc["bat_pct"]   = gBatOk ? gBatPct : -1;
   doc["bat_chg"]   = gBatOk ? (int)gBatChg : 0;
+  doc["chg_raw"]   = (int)digitalRead(CHG_DET_PIN);
   const esp_partition_t* rp = esp_ota_get_running_partition();
   if (rp) { doc["part"] = rp->label; doc["part_size"] = rp->size; doc["part_addr"] = (uint32_t)rp->address; }
   const esp_partition_t* np = esp_ota_get_next_update_partition(nullptr);
@@ -3435,7 +3448,11 @@ void setup() {
   pinMode(BAT_ADC_PIN, INPUT);
   analogSetPinAttenuation(BAT_ADC_PIN, ADC_11db);
   batSample();
-  Serial.printf("[BAT] adc io%d: %.2fV %d%%\n", BAT_ADC_PIN, gBatV, gBatPct);
+  pinMode(CHG_DET_PIN, INPUT_PULLDOWN);          // 外接 5V 检测脚: 未接线时内部下拉防误触发
+  gChgRaw = (digitalRead(CHG_DET_PIN) == HIGH);
+  gChgCnt = 3;
+  gBatChg = gChgRaw ? 1 : 0;
+  Serial.printf("[BAT] adc io%d: %.2fV %d%%  chg io%d=%d\n", BAT_ADC_PIN, gBatV, gBatPct, CHG_DET_PIN, (int)gChgRaw);
   bool voiceOk = voiceBegin();
   Serial.printf("[SYS] panel=%s ui=%s voice=%s psram=%u heap=%u\n",
                 panelOk ? "ok" : "FAIL", uiOk ? "ok" : "FAIL", voiceOk ? "ok" : "FAIL",
@@ -3518,6 +3535,7 @@ void loop() {
   // 设备自身锂电池采样 (每 5 秒): 电量/充电状态变化时重绘看板 (底部右侧电量)
   {
     static int lastPct = -2; static uint8_t lastChg = 2;
+    batChgPoll();
     batSample();
     if (gBatOk && gUiScreen == UI_SCR_DASH && !gOtaUiActive && (gBatPct != lastPct || gBatChg != lastChg)) {
       lastPct = gBatPct; lastChg = gBatChg;

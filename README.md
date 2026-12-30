@@ -11,7 +11,8 @@
 | 屏幕 | ST7262 800×480 RGB565 并口 RGB，12MHz（bounce 800×20） |
 | 触摸 | GT911（I2C SDA=19 / SCL=20 / RST=38，地址 0x5D） |
 | 功放 | NS4168 I2S（DOUT=17 / BCLK=0 / LRC=18），I2S 时钟常开持续输出零数据保持正常静态 |
-| 设备电池采样 | BAT+ 经 R32 33K / R33 100K 分压（中点原 R31 空位），飞线至 IO10（ADC1_CH9，占用 TF_CS，启用 TF 卡需改接）；顶栏最右侧电池图标内显示百分比，充电时图标左侧显示闪电 |
+| 设备电池采样 | BAT+ 经 R32 33K / R33 100K 分压（中点原 R31 空位），飞线至 IO10（ADC1_CH9，占用 TF_CS，启用 TF 卡需改接）；顶栏最右侧电池图标内显示百分比 |
+| 外接电源检测 | USB 5V（VIN）经 4.7K / 6.8K 分压到 IO12（P2 排座 pin3 / TF_CLK，5V 时约 2.96V），高电平 = 已接外接电源，顶栏电池左侧显示闪电；未接线时 IO12 内部下拉为低、不显示（IO11/IO13 被板上电阻上拉，不可用） |
 | 背光 | GPIO2（LEDC PWM 调光） |
 | 烧录 | USB 串口（CH340），115200/460800 |
 
@@ -103,7 +104,7 @@ esptool --chip esp32s3 -p COM19 -b 460800 write_flash 0x10000 firmware/release/s
 
 ```json
 {
-  "version": "V0.0.12",
+  "version": "V0.0.13",
   "file": "firmware/release/solar_display_jc8048w550_app.bin"
 }
 ```
