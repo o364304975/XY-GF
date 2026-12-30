@@ -537,7 +537,7 @@ static void uiTopBar(const char* overrideStat, uint16_t overrideCol) {
   const int batPh = 30, batPy = (52 - batPh) / 2;
   int batW = 0, bpx = UI_W - 8;
   if (gBatOk) {
-    batW = 7 + (gBatChg ? 10 + 3 : 0) + batBodyW + 3 + 7;   // 内边距 + [闪电] + 电池体 + 正极 + 内边距
+    batW = 7 + batBodyW + 3 + 7;                            // 内边距 + 电池体 + 正极 + 内边距
     bpx = UI_W - 8 - batW;
   }
   int px = gBatOk ? (bpx - 6 - pw) : (UI_W - 22 - pw);        // 在线状态胶囊在电池左侧
@@ -549,21 +549,23 @@ static void uiTopBar(const char* overrideStat, uint16_t overrideCol) {
     canvas.fillRoundRect(bpx, batPy, batW, batPh, 15, U_CARD);
     canvas.drawRoundRect(bpx, batPy, batW, batPh, 15, U_LINE);
     int cx = bpx + 7, iy = 52 / 2;
-    if (gBatChg) {
-      // 闪电 (两颗三角拼成, 不依赖字库): 充电中
-      canvas.fillTriangle(cx + 7, iy - 7, cx + 1, iy + 1, cx + 6, iy + 1, U_WARN);
-      canvas.fillTriangle(cx + 3, iy + 7, cx + 9, iy - 1, cx + 4, iy - 1, U_WARN);
-      cx += 10 + 3;
-    }
     uint16_t bcol = (gBatPct <= 20) ? U_ERR : ((gBatPct <= 40) ? U_WARN : U_OK);
     int by = iy - batBodyH / 2;
     canvas.drawRoundRect(cx, by, batBodyW, batBodyH, 4, U_MUT);
     canvas.fillRect(cx + batBodyW + 1, iy - 4, 3, 8, U_MUT);   // 正极帽
     int fillW = (batBodyW - 4) * gBatPct / 100;
     if (fillW > 0) canvas.fillRoundRect(cx + 2, by + 2, fillW, batBodyH - 4, 2, bcol);
-    String ps = String(gBatPct) + "%";
-    // 电量过半时数字压在彩色填充上 -> 深色字; 否则浅色字
-    uiText(UF16, (gBatPct >= 60) ? U_IN : U_TEXT, ps, cx + batBodyW / 2, iy, UA_CENTER, UV_MID);
+    String ps = String(gBatPct);            // 不再显示 % 符号
+    if (gBatChg) {
+      // 充电闪电画在电池体内部左侧; 电量数字右移让位
+      uint16_t boltCol = (gBatPct > 20 && gBatPct <= 40) ? U_IN : U_WARN;
+      int bcx = cx + 8;
+      canvas.fillTriangle(bcx + 4, iy - 6, bcx - 1, iy + 1, bcx + 3, iy + 1, boltCol);
+      canvas.fillTriangle(bcx + 1, iy + 6, bcx + 6, iy - 1, bcx + 2, iy - 1, boltCol);
+      uiText(UF16, (gBatPct >= 60) ? U_IN : U_TEXT, ps, cx + 32, iy, UA_CENTER, UV_MID);
+    } else {
+      uiText(UF16, (gBatPct >= 60) ? U_IN : U_TEXT, ps, cx + batBodyW / 2, iy, UA_CENTER, UV_MID);
+    }
   }
 
   // ---- 左侧: 日期 星期 时间 (取消原标题) ----
