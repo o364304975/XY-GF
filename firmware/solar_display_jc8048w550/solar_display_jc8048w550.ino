@@ -79,10 +79,6 @@ static constexpr int TP_RST = 38;
 static constexpr int I2S_DOUT = 17;
 static constexpr int I2S_BCLK = 0;
 static constexpr int I2S_LRC  = 18;
-// V0.0.27 功放使能 (NS4168 CTRL / SD_MD): 硬件改接 IO13 -> SD_MD, 并在 IO13 对 GND 加 1k 下拉.
-// 未开机/复位时 IO13 高阻, 板上 10k 上拉与 1k 下拉分压约 0.3V -> CTRL 低 -> 功放关断, 喇叭无声;
-// 开机后固件在 I2S 静音时钟稳定后才把 IO13 拉高使能功放, 避免上电/复位期间 I2S 悬空被放大成呲啦声.
-static constexpr int AMP_EN   = 13;
 
 // 前置声明 (arduino 自动原型插在文件开头, 早于下方结构体定义, 需要提前声明类型)
 struct KV;
@@ -410,7 +406,6 @@ static uint32_t   gLastPollMs  = 0;          // 上次设备轮询开始的 mill
 static uint32_t   gApiNextMs   = 0;          // 下一次允许向开放 API 发请求的 millis (全局限频, 仅网络任务访问)
 static constexpr uint32_t WX_PERIOD_MS = 10UL * 60UL * 1000UL;   // 天气 10 分钟刷新一次
 static bool       gVoiceTestPending = false; // 网页点「试听」后立即播报
-static bool       gVoiceTonePending = false; // V0.0.28: 网页/接口请求 1kHz 测试音 (排查功放硬件用)
 static RunMode    gMode        = MODE_STA;
 static bool       gServerOn    = false;
 static bool       gOnline      = false;
@@ -1395,7 +1390,7 @@ static const char* rstReasonStr(int r) {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.28";
+static const char FW_VERSION[] = "V0.0.29";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -1533,25 +1528,6 @@ struct VoiceJob { uint8_t n; uint8_t seq[VOICE_SEQ_MAX]; };
 // 异常静态: 上电未播报前实测喇叭两端 1.7V 直流压差, 停钟后虽为 0V 差分但仍从喇叭听到电流声。
 // 因此 I2S 通道上电初始化后一直保持使能, DMA 自动补零持续输出静音 (8kHz 16bit 单声道,
 // BCLK 256kHz, 功耗可忽略), 功放始终停在正常静态 (2.5V 共模 / 0V 差分 / 无底噪)。
-// V0.0.27 功放使能控制: 先等 I2S 时钟持续输出静音(全 0)后再打开 NS4168, 避免开启瞬间爆音.
-// 开机后保持使能 (I2S 常开静音时钟), 关机/复位时由外部 1k 下拉把 CTRL 拉低关断.
-static bool gAmpOn = false;
-static void ampEnable(bool on) {
-  pinMode(AMP_EN, OUTPUT);
-  digitalWrite(AMP_EN, on ? HIGH : LOW);
-  gAmpOn = on;
-  Serial.printf("[VOICE] amp %s (IO%d=%d)\n", on ? "ON" : "OFF", AMP_EN, on ? 1 : 0);
-}
-// V0.0.28: 读回 IO13 焊盘实际电平 (输出高时若被短路到 GND/被别的电路拉低, 这里会读到 0)
-static int ampRead() {
-  pinMode(AMP_EN, INPUT_PULLUP);
-  delayMicroseconds(5);
-  int v = digitalRead(AMP_EN) ? 1 : 0;
-  pinMode(AMP_EN, OUTPUT);
-  digitalWrite(AMP_EN, gAmpOn ? HIGH : LOW);
-  return v;
-}
-
 static bool voiceI2sInit() {
   if (gVoiceI2S) return true;
   i2s_chan_config_t cc = {};
@@ -1668,33 +1644,9 @@ static void voicePlaySeq(const uint8_t* seq, int n) {
 // (tRL 约 1.1s) 进入正常静态; 之后不关通道, 空闲期间 BCLK/LRC 持续、数据为 0 -> 无电流声。
 static void voiceAmpPrime() {
   if (!voiceI2sStart()) return;
-  voiceWriteSilence(480);              // 先让 I2S 时钟 + DMA 稳定输出全 0 (约 30ms)
-  vTaskDelay(pdMS_TO_TICKS(40));
-  ampEnable(true);                     // 时钟稳定后再使能 NS4168, 未开机时它保持关断
+  voiceWriteSilence(480);
   vTaskDelay(pdMS_TO_TICKS(1200));
   Serial.println("[VOICE] amp prime done, idle clock kept running (zero data)");
-}
-
-// V0.0.28: 播放 1kHz 测试音 (排查功放/喇叭/飞线硬件链路), 音量跟随播报音量
-static void voicePlayTone(int hz, int ms) {
-  if (!voiceI2sStart()) return;
-  int16_t buf[160];
-  float ph = 0.0f;
-  const float step = 6.2831853f * (float)hz / (float)VOICE_SAMPLE_RATE;
-  uint8_t vol = cfg.voiceVol;
-  if (vol > 100) vol = 100;
-  voiceWriteSilence(480);
-  int blocks = ms / 10;
-  for (int b = 0; b < blocks; ++b) {
-    for (int i = 0; i < 160; ++i) {
-      buf[i] = (int16_t)(sinf(ph) * 9000.0f * (float)vol / 100.0f);
-      ph += step;
-      if (ph > 6.2831853f) ph -= 6.2831853f;
-    }
-    size_t wr = 0;
-    i2s_channel_write(gVoiceI2S, buf, sizeof(buf), &wr, portMAX_DELAY);
-  }
-  voiceWriteSilence(6 * 480 + 960);
 }
 
 // 独立语音播报任务 (Core 0): 与主循环的页面重绘/网页请求/网络任务完全解耦, 不会中途断音
@@ -1703,8 +1655,7 @@ static void voiceTask(void*) {
   voiceAmpPrime();              // 先让功放进入正常静态 (喇叭两端 0V 差分), 再等播报任务
   for (;;) {
     if (xQueueReceive(gVoiceQueue, &job, portMAX_DELAY) != pdTRUE) continue;
-    if (job.n == 0xFE) voicePlayTone(1000, 2000);   // V0.0.28: 测试音 1kHz 2 秒
-    else               voicePlaySeq(job.seq, job.n);
+    voicePlaySeq(job.seq, job.n);
     gVoicePlaying = false;
   }
 }
@@ -2823,28 +2774,6 @@ static void handleVoiceTest() {
   sendResult(200, true, "");
 }
 
-// V0.0.28 调试接口: /api/amp?on=0|1 (手动开关功放使能脚 IO13) 、tone=1 (播放 1kHz 测试音 2 秒)
-// 返回 on=软件状态, rd=IO13 焊盘实际读回电平 (0/1), 用于判断引脚是否被拉死/短路
-static void handleAmp() {
-  if (server.hasArg("on")) {
-    String v = server.arg("on");
-    ampEnable(v == "1" || v == "true" || v == "on");
-  }
-  bool tone = false;
-  if (server.hasArg("tone") && server.arg("tone") != "0") {
-    if (gVoicePlaying) { sendResult(409, false, "正在播报中, 请稍候"); return; }
-    gVoiceTonePending = true;
-    tone = true;
-  }
-  JsonDocument doc;
-  doc["ok"] = true;
-  doc["io"] = AMP_EN;
-  doc["on"] = gAmpOn ? 1 : 0;
-  doc["rd"] = ampRead();
-  doc["tone"] = tone ? 1 : 0;
-  sendJson(200, doc);
-}
-
 static void handleDevices() {
   JsonDocument doc;
   if (deserializeJson(doc, server.arg("plain"))) { sendResult(400, false, "请求格式错误"); return; }
@@ -3520,8 +3449,6 @@ static void handleSysInfo() {
   doc["idlemin"] = cfg.idleMin;
   doc["page"] = gUiPage;
   doc["ui_scr"] = (int)gUiScreen;    // 0=无 1=配网 2=连接 3=IP引导 4=看板 5=设置
-  doc["amp_en"] = gAmpOn ? 1 : 0;    // 0=功放关断 (未开机/启动前), 1=已使能
-  doc["amp_rd"] = ampRead();         // V0.0.28: IO13 焊盘实际电平读回
   doc["brief"] = (WiFi.status() == WL_CONNECTED) ? (WiFi.localIP().toString() + " (" + WiFi.RSSI() + "dBm)") : String("");
   sendJson(200, doc);
 }
@@ -3640,8 +3567,6 @@ static void setupWebRoutes() {
   server.on("/api/rotate",  HTTP_POST, handleRotateCfg);
   server.on("/api/display", HTTP_POST, handleDisplayCfg);
   server.on("/api/voice/test", HTTP_POST, handleVoiceTest);
-  server.on("/api/amp", HTTP_GET, handleAmp);              // V0.0.28 调试: 功放开关 / 读回 / 测试音
-  server.on("/api/amp", HTTP_POST, handleAmp);
   server.on("/api/devices", HTTP_POST, handleDevices);
   server.on("/api/probe",  HTTP_POST, handleProbe);
   server.on("/api/reboot", HTTP_POST, handleReboot);
@@ -3810,8 +3735,6 @@ void setup() {
   pinMode(I2S_DOUT, OUTPUT); digitalWrite(I2S_DOUT, LOW);
   pinMode(I2S_BCLK, OUTPUT); digitalWrite(I2S_BCLK, LOW);
   pinMode(I2S_LRC,  OUTPUT); digitalWrite(I2S_LRC,  LOW);
-  // V0.0.27: 功放使能脚先拉低 (硬件 1k 下拉保证未开机时 CTRL 低电平关断), 等 I2S 静音时钟稳定后再开
-  pinMode(AMP_EN, OUTPUT); digitalWrite(AMP_EN, LOW);
   Serial.begin(115200);
   delay(200);
   Serial.println("\n[BOOT] solar multi-device dashboard (up to 6 devices) + weather/voice");
@@ -3966,13 +3889,6 @@ void loop() {
     if (gVoiceTestPending) {
       gVoiceTestPending = false;
       speakWeather();
-    } else if (gVoiceTonePending) {
-      gVoiceTonePending = false;
-      if (gVoiceQueue && gVoiceReady && !gVoicePlaying) {
-        VoiceJob job; job.n = 0xFE; job.seq[0] = 0;
-        gVoicePlaying = true;
-        if (xQueueSend(gVoiceQueue, &job, 0) != pdTRUE) gVoicePlaying = false;
-      }
     } else {
       voiceCheckSchedule();
     }
