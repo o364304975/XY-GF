@@ -1356,6 +1356,20 @@ static bool     gBatOk   = false;    // 已采到有效电压
 static float    gBatV    = 0.0f;     // 平滑后的电池电压 V
 static int      gBatPct  = -1;       // 0~100
 static uint8_t  gBatChg  = 0;        // 0 电池供电, 1 已接外接电源/充电中
+// 放电黑匣子 (V0.0.30): 每 5 分钟把"窗口内最低电池电压 / 末值 / uptime / 亮度 / 充电状态 / RSSI"
+// 写入 NVS (diag), 整机掉电重启后仍能从 /api/sysinfo 的 bb_* 读到关机前最后一段运行数据,
+// 用于区分"电池真的放空了"还是"电压瞬时被拉塌触发保护关断"(后者会看到最低值只掉了几十 mV)。
+static constexpr uint32_t BB_WIN_MS = 300000UL;   // 5 分钟落盘一次
+static int16_t  gBatSessMinMv = 32767;   // 本次上电以来电池电压最低原始值 (电池端 mV)
+static int16_t  gBatWinMinMv  = 32767;   // 当前黑匣子窗口内最低原始值 (电池端 mV)
+static int16_t  gBatRawMv     = 0;       // 最近一次中值采样的电池电压 (mV)
+static uint32_t gBbSaveMs     = 0;       // 上次落盘时刻 (millis)
+static int16_t  gBbMinMv = 0, gBbLastMv = 0;   // 上一窗口: 最低 / 末值 (mV)
+static int32_t  gBbUp    = 0;            // 落盘时的 uptime (s)
+static int16_t  gBbBri   = -1;           // 落盘时实际亮度 (0~100)
+static int16_t  gBbChg   = -1;           // 落盘时是否外接电源 (0/1)
+static int16_t  gBbRssi  = 0;
+static uint32_t gBbCnt   = 0;            // 已落盘窗口计数
 
 // 充电(外接电源)检测: 板上 IP5306 没有把充电状态/VBUS 接到 MCU, 靠电压趋势判断不可靠
 // (满电 4.1V 后电压不再上升, 插电也不显示; 而屏幕/语音负载变化会让电池电压回升, 误判成充电中导致闪电乱跳).
@@ -1390,7 +1404,7 @@ static const char* rstReasonStr(int r) {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.29";
+static const char FW_VERSION[] = "V0.0.30";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -1411,14 +1425,29 @@ static int batPctFromV(float v) {
   return 0;
 }
 
-// 每 5 秒采一次: 一阶平滑得到电池电压/电量 (充电状态改由 batChgPoll 读硬件检测脚)
+// 中值滤波采样: 7 次 analogReadMilliVolts 取中值, 抑制单次 ADC 噪声 (实测 ±50~100mV 抖动)
+static int batReadPinMv() {
+  int s[7];
+  for (int i = 0; i < 7; ++i) s[i] = (int)analogReadMilliVolts(BAT_ADC_PIN);
+  for (int i = 1; i < 7; ++i) {
+    int v = s[i], j = i - 1;
+    while (j >= 0 && s[j] > v) { s[j + 1] = s[j]; --j; }
+    s[j + 1] = v;
+  }
+  return s[3];
+}
+
+// 每 5 秒采一次: 中值 + 一阶平滑得到电池电压/电量; 电量变化限速防止显示跳动
 static void batSample() {
   static uint32_t lastMs = 0;
   uint32_t now = millis();
   if (lastMs && now - lastMs < 5000) return;
   lastMs = now;
-  int mv = analogReadMilliVolts(BAT_ADC_PIN);
-  float v = mv * BAT_DIV_K / 1000.0f;
+  int bmv = (int)(batReadPinMv() * BAT_DIV_K + 0.5f);
+  gBatRawMv = (int16_t)bmv;
+  if (bmv < gBatSessMinMv) gBatSessMinMv = (int16_t)bmv;
+  if (bmv < gBatWinMinMv)  gBatWinMinMv  = (int16_t)bmv;
+  float v = bmv / 1000.0f;
   if (!gBatOk) { gBatV = v; gBatOk = true; }
   else gBatV = gBatV * 0.65f + v * 0.35f;
   int np = batPctFromV(gBatV);
@@ -1427,7 +1456,10 @@ static void batSample() {
   } else if (np != gBatPct) {
     // 迟滞 20mV: 电量跨过分段点后要再走 20mV 才更新, 防止在阈值附近来回跳 1%
     int ph = batPctFromV(gBatV + (np < gBatPct ? 0.02f : -0.02f));
-    if (np < gBatPct ? (ph < gBatPct) : (ph > gBatPct)) gBatPct = np;
+    if (np < gBatPct ? (ph < gBatPct) : (ph > gBatPct)) {
+      if (np > gBatPct) gBatPct += 1;                              // 上升 +1%/5s (充电显示平滑爬升)
+      else gBatPct = (np < gBatPct - 4) ? (gBatPct - 4) : np;     // 下降最多 -4%/5s (负载突变时跟得上)
+    }
   }
 }
 
@@ -1508,6 +1540,51 @@ static void lightService(bool force) {
     lightApply(want);
     Serial.printf("[LIGHT] brightness -> %u%%\n", (unsigned)want);
   }
+}
+
+// ============================ 放电黑匣子 (V0.0.30) ============================
+// 每个 5 分钟窗口结束把上一窗口的最低电压/末值/状态写入 NVS, 掉电重启后仍可查
+static void bbLoad() {
+  Preferences dp;
+  if (!dp.begin("diag", true)) return;
+  if (dp.isKey("bb_up")) {
+    gBbMinMv  = (int16_t)dp.getInt("bb_mv", 0);
+    gBbLastMv = (int16_t)dp.getInt("bb_last", 0);
+    gBbUp     = dp.getInt("bb_up", 0);
+    gBbBri    = (int16_t)dp.getInt("bb_bri", -1);
+    gBbChg    = (int16_t)dp.getInt("bb_chg", -1);
+    gBbRssi   = (int16_t)dp.getInt("bb_rssi", 0);
+    gBbCnt    = dp.getUInt("bb_cnt", 0);
+  }
+  dp.end();
+}
+
+static void bbService() {
+  uint32_t now = millis();
+  if (!gBbSaveMs) { gBbSaveMs = now; return; }
+  if (now - gBbSaveMs < BB_WIN_MS) return;
+  gBbSaveMs = now;
+  if (!gBatOk || gBatWinMinMv == 32767) return;      // 本窗口没采到样本 (刚开机等)
+  Preferences dp;
+  if (!dp.begin("diag", false)) return;
+  gBbMinMv  = gBatWinMinMv;
+  gBbLastMv = gBatRawMv;
+  gBbUp     = (int32_t)(now / 1000);
+  gBbBri    = (int16_t)gLightCur;
+  gBbChg    = (int16_t)gBatChg;
+  gBbRssi   = (int16_t)(WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0);
+  gBbCnt   += 1;
+  dp.putInt("bb_mv", gBbMinMv);
+  dp.putInt("bb_last", gBbLastMv);
+  dp.putInt("bb_up", gBbUp);
+  dp.putInt("bb_bri", gBbBri);
+  dp.putInt("bb_chg", gBbChg);
+  dp.putInt("bb_rssi", gBbRssi);
+  dp.putUInt("bb_cnt", gBbCnt);
+  dp.end();
+  gBatWinMinMv = 32767;                               // 开始新窗口
+  Serial.printf("[BB] win#%u min=%dmV last=%dmV up=%ld bri=%d chg=%d rssi=%d\n",
+                (unsigned)gBbCnt, (int)gBbMinMv, (int)gBbLastMv, (long)gBbUp, (int)gBbBri, (int)gBbChg, (int)gBbRssi);
 }
 
 // ============================ 语音播报 (I2S + u-law 片段) ============================
@@ -3420,6 +3497,14 @@ static void handleSysInfo() {
   doc["chg_last_s"]= gChgChgMs ? (int)((millis() - gChgChgMs) / 1000) : -1;
   doc["rst_reason"]= rstReasonStr(gRstReason);
   doc["boot_cnt"]  = gBootCnt;
+  doc["bat_min"]   = (gBatSessMinMv == 32767) ? 0 : (int)gBatSessMinMv;   // 本次上电以来电池电压最低值
+  doc["bb_mv"]     = (int)gBbMinMv;      // 黑匣子: 上一 5 分钟窗口最低电池电压 (mV)
+  doc["bb_last"]   = (int)gBbLastMv;     // 黑匣子: 该窗口末值 (mV)
+  doc["bb_up"]     = (long)gBbUp;        // 黑匣子: 落盘时 uptime (s)
+  doc["bb_bri"]    = (int)gBbBri;        // 黑匣子: 落盘时实际亮度
+  doc["bb_chg"]    = (int)gBbChg;        // 黑匣子: 落盘时外接电源状态
+  doc["bb_rssi"]   = (int)gBbRssi;
+  doc["bb_cnt"]    = (unsigned)gBbCnt;
   doc["rot180"]    = gRot180 ? 1 : 0;
   {   // 顶栏双击热区 (逻辑坐标 x,y,w,h): 电池 / 时间 (诊断用)
     char hb[48];
@@ -3759,6 +3844,9 @@ void setup() {
     }
   }
   Serial.printf("[BOOT] #%u rst=%s(%d)\n", (unsigned)gBootCnt, rstReasonStr(gRstReason), gRstReason);
+  bbLoad();
+  if (gBbUp > 0) Serial.printf("[BB] prev win#%u min=%dmV last=%dmV up=%ld bri=%d chg=%d rssi=%d\n",
+                               (unsigned)gBbCnt, (int)gBbMinMv, (int)gBbLastMv, (long)gBbUp, (int)gBbBri, (int)gBbChg, (int)gBbRssi);
   if (!cfg.wKey.length() || !cfg.wCity.length()) wxSetError("未配置");
 
   lightBegin();                          // 背光 LEDC PWM (先熄灭, 首帧画好再点亮)
@@ -3877,6 +3965,7 @@ void loop() {
     static int lastPct = -2; static uint8_t lastChg = 2;
     batChgPoll();
     batSample();
+    bbService();
     if (gBatOk && gUiScreen == UI_SCR_DASH && !gOtaUiActive && (gBatPct != lastPct || gBatChg != lastChg)) {
       lastPct = gBatPct; lastChg = gBatChg;
       if (!gNetDirty && !gWxDirty) uiTopBarRefresh();
