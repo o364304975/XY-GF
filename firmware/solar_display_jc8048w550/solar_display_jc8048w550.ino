@@ -263,6 +263,26 @@ static void flushCanvas() {
   gDbgFlushUs = t1 - t0;
 }
 
+// 局部刷屏: 只把画布中一条整宽横带 (逻辑坐标 y..y+h) 推到面板。
+// 旋转 180° 时逻辑横带对应物理上相反位置的一条连续横带, 缓冲行仍连续, 直接推带即可。
+// 用于设置界面拖动滑块时只刷新当前行 (~70KB), 避免整屏 85ms 推屏造成拖动卡顿。
+static void flushCanvasBand(int y, int h) {
+  if (!gPanel || !gUiReady) return;
+  const int W = 800, H = 480;            // 与 UI_W/UI_H 一致 (此处早于 dash_ui.h 包含)
+  if (y < 0) { h += y; y = 0; }
+  if (y + h > H) h = H - y;
+  if (h <= 0) return;
+  const uint16_t* src = (const uint16_t*)canvas.getBuffer();
+  if (!src) return;
+  int py = gRot180 ? (H - y - h) : y;
+  uint32_t t0 = micros();
+  esp_lcd_panel_draw_bitmap(gPanel, 0, py, W, py + h, src + (size_t)py * W);
+  uint32_t t1 = micros();
+  gDbgSwapUs = 0;
+  gDbgPushUs = t1 - t0;
+  gDbgFlushUs = t1 - t0;
+}
+
 static void touchPoll();   // 定义在后面 (GT911 轮询, 在 idleDelay 里也会调用)
 
 // ============================ 运行状态 ============================
@@ -1356,7 +1376,7 @@ static const char* rstReasonStr(int r) {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.23";
+static const char FW_VERSION[] = "V0.0.24";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -1865,6 +1885,120 @@ static void voiceCheckSchedule() {
   speakWeather();
 }
 
+// ============================ 设置界面交互 (右下角齿轮进入) ============================
+static int8_t  gSetDragRow = -1;     // 正在拖动的滑块行 (-1 = 未拖动)
+static uint8_t gSetDragPct = 0;
+
+static void settingsOpen() {
+  if (gUiScreen != UI_SCR_DASH || gOtaUiActive) return;
+  gSetDragRow = -1;
+  gUiLastActMs = millis();
+  Serial.println("[TP] open settings");
+  uiDrawSettingsScreen();
+}
+
+static void settingsClose() {
+  gSetDragRow = -1;
+  gUiLastActMs = millis();
+  gUiScreen = UI_SCR_DASH;
+  Serial.println("[TP] close settings");
+  uiRender();
+}
+
+// 设置行重绘 + 只推这一行横带 (局部刷屏, 拖动滑块不卡)
+static void settingsRedrawRow(int row) {
+  if (!gUiReady || gUiScreen != UI_SCR_SETTINGS) return;
+  uiDrawSettingsRow(row);
+  flushCanvasBand(uiSetRowY(row), SET_H);
+}
+
+// 应用滑块值: finalize=false 拖动中即时预览, true 松手落盘
+static void settingsApplySlider(int row, uint8_t pct, bool finalize) {
+  if (pct > 100) pct = 100;
+  if (row == SET_ROW_VOL) {
+    cfg.voiceVol = pct;
+    if (finalize) {
+      saveConfig();
+      Serial.printf("[SET] voice volume -> %u%%\n", (unsigned)pct);
+    }
+  } else if (row == SET_ROW_BRIGHT) {
+    cfg.bright = pct;
+    gLightPreviewUntil = 0;
+    lightApply(pct);                   // 拖动即时生效
+    if (finalize) {
+      saveConfig();
+      lightService(true);              // 松手后按当前时段目标亮度重新生效
+      Serial.printf("[SET] brightness -> %u%%\n", (unsigned)pct);
+    }
+  } else if (row == SET_ROW_NBRIGHT) {
+    cfg.nightBright = pct;
+    lightApply(pct);                   // 预览夜间亮度 (2 秒后 loop 恢复目标亮度)
+    gLightPreviewUntil = millis() + 2000;
+    if (finalize) {
+      saveConfig();
+      Serial.printf("[SET] night brightness -> %u%%\n", (unsigned)pct);
+    }
+  }
+}
+
+static void settingsTap(int x, int y) {
+  gUiLastActMs = millis();
+  if (uiSetBackHit(x, y)) { settingsClose(); return; }
+  int which = -1;
+  int row = uiSetToggleHit(x, y, &which);
+  if (row >= 0) {
+    if (row == SET_ROW_ROT) {
+      bool nv = (which == 1);          // 左按钮 0°, 右按钮 180°
+      if (nv != cfg.rot180) {
+        cfg.rot180 = nv;
+        gRot180 = nv;
+        saveConfig();
+        gRotDirty = true;              // loop 切换画布旋转并重绘设置界面
+        Serial.printf("[SET] rot180 -> %d\n", nv ? 1 : 0);
+      }
+      return;
+    }
+    if (row == SET_ROW_VOICE) {
+      bool nv = (which == 0);          // 左按钮 开启, 右按钮 关闭
+      if (nv != cfg.voiceOn) {
+        cfg.voiceOn = nv;
+        saveConfig();
+        gVoiceSpokeStamp = "";
+        settingsRedrawRow(row);
+        Serial.printf("[SET] voice %s\n", nv ? "on" : "off");
+      }
+      return;
+    }
+    if (row == SET_ROW_NIGHT) {
+      bool nv = (which == 0);
+      if (nv != cfg.nightOn) {
+        cfg.nightOn = nv;
+        saveConfig();
+        gLightPreviewUntil = 0;
+        lightService(true);
+        settingsRedrawRow(row);
+        Serial.printf("[SET] night mode %s\n", nv ? "on" : "off");
+      }
+      return;
+    }
+  }
+  int delta = 0;
+  row = uiSetTimeBtnHit(x, y, &delta);
+  if (row >= 0) {
+    uint16_t v = (row == SET_ROW_NFROM) ? cfg.nightFrom : cfg.nightTo;
+    int nv = ((int)v + delta) % 1440;
+    if (nv < 0) nv += 1440;
+    if (row == SET_ROW_NFROM) cfg.nightFrom = (uint16_t)nv;
+    else                      cfg.nightTo   = (uint16_t)nv;
+    saveConfig();
+    gLightPreviewUntil = 0;
+    lightService(true);
+    settingsRedrawRow(row);
+    Serial.printf("[SET] %s -> %02d:%02d\n", (row == SET_ROW_NFROM) ? "night from" : "night to", nv / 60, nv % 60);
+    return;
+  }
+}
+
 // ============================ GT911 触摸 (I2C) + 左右滑动切页 ============================
 static uint8_t gTpAddr = 0;
 static bool    gTpDown = false, gTpSwiped = false;
@@ -1961,6 +2095,19 @@ static void touchPoll() {
       gTpDown = true; gTpSwiped = false;
       gTpX0 = gTpLX = x; gTpY0 = gTpLY = y;
       gTpDownMs = now;
+      // 设置界面: 按住滑块轨道立即进入拖动 (按下即定位并预览)
+      if (gUiScreen == UI_SCR_SETTINGS && (int32_t)(now - gTpCooldownUntil) >= 0) {
+        int row = -1;
+        if (uiSetSliderHit(x, y, &row)) {
+          gTpSwiped = true;                // 本次触摸已消费, 不再触发滑动/点击
+          gSetDragRow = (int8_t)row;
+          gSetDragPct = uiSetSliderPct(x);
+          gTpCooldownUntil = now + TP_CAL_COOLDOWN;
+          settingsApplySlider(row, gSetDragPct, false);
+          settingsRedrawRow(row);
+          return;
+        }
+      }
       // 万年历 [‹] [今天] [›]: 手指按下即响应 (不必等抬手, 消除按住时长和抬手延迟);
       // 本次触摸已被消费 -> 标记 gTpSwiped, 之后的移动/抬手不再触发滑动或二次点击。
       if (gUiScreen == UI_SCR_DASH && gUiPage == 3 &&
@@ -1971,7 +2118,18 @@ static void touchPoll() {
       }
     } else {
       gTpLX = x; gTpLY = y;
-      if (!gTpSwiped && (int32_t)(now - gTpCooldownUntil) >= 0) {
+      // 设置界面: 拖动滑块 -> 实时改值并只刷当前行
+      if (gUiScreen == UI_SCR_SETTINGS && gSetDragRow >= 0) {
+        uint8_t p = uiSetSliderPct(x);
+        if (p != gSetDragPct) {
+          gSetDragPct = p;
+          settingsApplySlider(gSetDragRow, p, false);
+          settingsRedrawRow(gSetDragRow);
+        }
+        gUiLastActMs = millis();
+        return;
+      }
+      if (!gTpSwiped && gUiScreen == UI_SCR_DASH && (int32_t)(now - gTpCooldownUntil) >= 0) {
         int dx = (int)x - (int)gTpX0, dy = (int)y - (int)gTpY0;
         uint32_t dur = now - gTpDownMs;
         bool horiz = abs(dx) > (abs(dy) * 5) / 4;      // 以横向为主, 且不偏离太大
@@ -1993,7 +2151,23 @@ static void touchPoll() {
     uint32_t dur = now - gTpDownMs;
     int dx = (int)gTpLX - (int)gTpX0, dy = (int)gTpLY - (int)gTpY0;
     bool tapLike = !gTpSwiped && dur < 600 && abs(dx) < 24 && abs(dy) < 24;
-    // 顶栏双击手势: 双击电池胶囊 -> 切换屏幕旋转 180°; 双击时间 -> 立即播报语音。
+    // 设置界面: 松手落盘滑块值, 或处理按钮点击 (返回/方向/语音/夜晚/时间 +/-)
+    if (gUiScreen == UI_SCR_SETTINGS) {
+      if (gSetDragRow >= 0) {
+        int row = gSetDragRow;
+        gSetDragRow = -1;
+        gTpCooldownUntil = now + TP_TAP_COOLDOWN;
+        settingsApplySlider(row, gSetDragPct, true);
+        Serial.printf("[TP] settings slider row %d -> %u%%\n", row, (unsigned)gSetDragPct);
+        return;
+      }
+      if (tapLike && (int32_t)(now - gTpCooldownUntil) >= 0) {
+        gTpCooldownUntil = now + TP_TAP_COOLDOWN;
+        settingsTap(gTpLX, gTpLY);
+      }
+      return;
+    }
+    // 顶栏双击手势: 双击时间 -> 立即播报语音 (电池双击切换旋转已取消)。
     // 在冷却判断之前处理, 保证两下快速点击都能识别; 预警弹框/升级遮罩显示期间不响应。
     if (tapLike && !gOtaUiActive && !(gUiScreen == UI_SCR_DASH && uiWxPopupOpen())) {
       int zone = uiTopTapZone(gTpLX, gTpLY);
@@ -2001,16 +2175,8 @@ static void touchPoll() {
         gTpCooldownUntil = now + TP_TAP_COOLDOWN;
         if (gTpLastZone == zone && (uint32_t)(now - gTpLastZoneMs) <= TP_DBL_TAP_MS) {
           gTpLastZone = 0; gTpLastZoneMs = 0;
-          if (zone == 1) {
-            cfg.rot180 = !cfg.rot180;
-            gRot180 = cfg.rot180;
-            saveConfig();
-            gRotDirty = true;               // 由 loop 切换画布旋转并重绘/刷屏
-            Serial.printf("[TP] double-tap battery -> rot180=%d\n", gRot180 ? 1 : 0);
-          } else {
-            gVoiceTestPending = true;       // 与网页「试听」同一路径: loop 语音检查时立即播报
-            Serial.printf("[TP] double-tap time -> voice play%s\n", gVoicePlaying ? " (busy)" : "");
-          }
+          gVoiceTestPending = true;         // 与网页「试听」同一路径: loop 语音检查时立即播报
+          Serial.printf("[TP] double-tap time -> voice play%s\n", gVoicePlaying ? " (busy)" : "");
         } else {
           gTpLastZone = (int8_t)zone; gTpLastZoneMs = now;
           Serial.printf("[TP] top tap zone %d (%u,%u)\n", zone, gTpLX, gTpLY);
@@ -2042,8 +2208,11 @@ static void touchPoll() {
           } else {
             uiWxPopupClose();
           }
+        } else if (uiGearHit(gTpLX, gTpLY)) {
+          // 右下角设置齿轮 -> 打开设置界面
+          settingsOpen();
         } else if (gTpLY >= UI_H - 36) {
-          // 底部页码区: 只有精确点中 4 个指示条圆点才切页; 点在其它位置只重置无操作计时, 不切页
+          // 底部页码区: 只有精确点中 5 个指示条圆点才切页; 点在其它位置只重置无操作计时, 不切页
           int p = uiPageDotAt(gTpLX);
           if (p >= 0) uiSetPage((uint8_t)p);
         } else if (gUiPage == 3 && uiCalTap(gTpLX, gTpLY)) {
@@ -3233,6 +3402,7 @@ static void handleSysInfo() {
   doc["defpage"] = cfg.defaultPage;
   doc["idlemin"] = cfg.idleMin;
   doc["page"] = gUiPage;
+  doc["ui_scr"] = (int)gUiScreen;    // 0=无 1=配网 2=连接 3=IP引导 4=看板 5=设置
   doc["brief"] = (WiFi.status() == WL_CONNECTED) ? (WiFi.localIP().toString() + " (" + WiFi.RSSI() + "dBm)") : String("");
   sendJson(200, doc);
 }
@@ -3303,6 +3473,12 @@ static void handleScreen() {
   String view = server.hasArg("view") ? server.arg("view") : String();
   if (view == "ip") {
     uiDrawIpScreen();
+  } else if (view == "settings") {
+    // 调试: 抓图预览设置界面 (不改配置; 进入后需点返回或 view=dash 恢复看板)
+    uiDrawSettingsScreen();
+  } else if (view == "dash") {
+    gUiScreen = UI_SCR_DASH;
+    uiRender();
   } else if (gUiScreen == UI_SCR_DASH) {
     if (server.hasArg("page")) {
       int p = server.arg("page").toInt();
@@ -3645,6 +3821,7 @@ void loop() {
     if (gUiScreen == UI_SCR_SETUP) uiDrawSetupScreen();
     else if (gUiScreen == UI_SCR_IP) uiDrawIpScreen();
     else if (gUiScreen == UI_SCR_CONNECT) uiDrawConnectingScreen();
+    else if (gUiScreen == UI_SCR_SETTINGS) uiDrawSettingsScreen();
     else uiRender();
   }
 
