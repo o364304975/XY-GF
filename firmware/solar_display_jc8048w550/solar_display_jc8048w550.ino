@@ -1356,7 +1356,7 @@ static const char* rstReasonStr(int r) {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.22";
+static const char FW_VERSION[] = "V0.0.23";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -1870,6 +1870,9 @@ static uint8_t gTpAddr = 0;
 static bool    gTpDown = false, gTpSwiped = false;
 static uint16_t gTpX0 = 0, gTpY0 = 0, gTpLX = 0, gTpLY = 0;
 static uint32_t gTpDownMs = 0, gTpSampleMs = 0, gTpCooldownUntil = 0;
+static int8_t   gTpLastZone = 0;        // 顶栏热区上次单击: 1=电池 2=时间 (双击判定用)
+static uint32_t gTpLastZoneMs = 0;
+static constexpr uint32_t TP_DBL_TAP_MS = 500;   // 双击最大间隔 (ms)
 
 static bool tpProbe(uint8_t addr) {
   Wire.beginTransmission(addr);
@@ -1975,6 +1978,7 @@ static void touchPoll() {
         bool ok = horiz && (abs(dx) >= TP_SWIPE_DIST || (dur <= TP_FLICK_MS && abs(dx) >= TP_FLICK_DIST));
         if (ok) {
           gTpSwiped = true;
+          gTpLastZone = 0;
           gTpCooldownUntil = now + TP_SWIPE_COOLDOWN;
           bool toNext = (dx < 0);            // 左滑 -> 下一页; 右滑 -> 上一页
           Serial.printf("[TP] swipe %s (%u,%u)->(%u,%u) %ums page %u\n",
@@ -1988,8 +1992,34 @@ static void touchPoll() {
     gTpDown = false;
     uint32_t dur = now - gTpDownMs;
     int dx = (int)gTpLX - (int)gTpX0, dy = (int)gTpLY - (int)gTpY0;
-    if (!gTpSwiped && dur < 600 && abs(dx) < 24 && abs(dy) < 24 &&
-        (int32_t)(now - gTpCooldownUntil) >= 0) {
+    bool tapLike = !gTpSwiped && dur < 600 && abs(dx) < 24 && abs(dy) < 24;
+    // 顶栏双击手势: 双击电池胶囊 -> 切换屏幕旋转 180°; 双击时间 -> 立即播报语音。
+    // 在冷却判断之前处理, 保证两下快速点击都能识别; 预警弹框/升级遮罩显示期间不响应。
+    if (tapLike && !gOtaUiActive && !(gUiScreen == UI_SCR_DASH && uiWxPopupOpen())) {
+      int zone = uiTopTapZone(gTpLX, gTpLY);
+      if (zone) {
+        gTpCooldownUntil = now + TP_TAP_COOLDOWN;
+        if (gTpLastZone == zone && (uint32_t)(now - gTpLastZoneMs) <= TP_DBL_TAP_MS) {
+          gTpLastZone = 0; gTpLastZoneMs = 0;
+          if (zone == 1) {
+            cfg.rot180 = !cfg.rot180;
+            gRot180 = cfg.rot180;
+            saveConfig();
+            gRotDirty = true;               // 由 loop 切换画布旋转并重绘/刷屏
+            Serial.printf("[TP] double-tap battery -> rot180=%d\n", gRot180 ? 1 : 0);
+          } else {
+            gVoiceTestPending = true;       // 与网页「试听」同一路径: loop 语音检查时立即播报
+            Serial.printf("[TP] double-tap time -> voice play%s\n", gVoicePlaying ? " (busy)" : "");
+          }
+        } else {
+          gTpLastZone = (int8_t)zone; gTpLastZoneMs = now;
+          Serial.printf("[TP] top tap zone %d (%u,%u)\n", zone, gTpLX, gTpLY);
+        }
+        return;
+      }
+      gTpLastZone = 0;
+    }
+    if (tapLike && (int32_t)(now - gTpCooldownUntil) >= 0) {
       gTpCooldownUntil = now + TP_TAP_COOLDOWN;
       Serial.printf("[TP] tap (%u,%u)\n", gTpLX, gTpLY);
       if (gUiScreen == UI_SCR_DASH) {
@@ -3176,6 +3206,13 @@ static void handleSysInfo() {
   doc["rst_reason"]= rstReasonStr(gRstReason);
   doc["boot_cnt"]  = gBootCnt;
   doc["rot180"]    = gRot180 ? 1 : 0;
+  {   // 顶栏双击热区 (逻辑坐标 x,y,w,h): 电池 / 时间 (诊断用)
+    char hb[48];
+    snprintf(hb, sizeof(hb), "%d,%d,%d,%d", gUiBatHitX, gUiBatHitY, gUiBatHitW, gUiBatHitH);
+    doc["bat_hit"] = hb;
+    snprintf(hb, sizeof(hb), "%d,%d,%d,%d", gUiTimeHitX, gUiTimeHitY, gUiTimeHitW, gUiTimeHitH);
+    doc["time_hit"] = hb;
+  }
   const esp_partition_t* rp = esp_ota_get_running_partition();
   if (rp) { doc["part"] = rp->label; doc["part_size"] = rp->size; doc["part_addr"] = (uint32_t)rp->address; }
   const esp_partition_t* np = esp_ota_get_next_update_partition(nullptr);
@@ -3604,8 +3641,11 @@ void loop() {
   if (gRotDirty) {
     gRotDirty = false;
     canvas.setRotation(gRot180 ? 2 : 0);
-    if (gUiScreen == UI_SCR_DASH && !gOtaUiActive) uiRender();
-    else flushCanvas();
+    // 切换画布旋转后按当前画面重绘 (配网/引导屏也要重画, 否则停留在旧方向)
+    if (gUiScreen == UI_SCR_SETUP) uiDrawSetupScreen();
+    else if (gUiScreen == UI_SCR_IP) uiDrawIpScreen();
+    else if (gUiScreen == UI_SCR_CONNECT) uiDrawConnectingScreen();
+    else uiRender();
   }
 
   // 设备自身锂电池采样 (每 5 秒): 电量/充电状态变化时重绘看板 (底部右侧电量)

@@ -228,6 +228,10 @@ static constexpr uint8_t UI_PAGES = 5;
 static bool     gWxAlertOpen = false;   // 天气预警弹框是否打开
 static int      gWxAlertPage = 0;       // 预警弹框当前页码 (0 起, 内容超一页时分页显示)
 
+// 顶栏热区 (逻辑坐标, 由 uiTopBar 绘制时更新): 双击电池胶囊切换 180° 旋转, 双击时间手动播报语音
+static int16_t  gUiBatHitX = 0, gUiBatHitY = 0, gUiBatHitW = 0, gUiBatHitH = 0;
+static int16_t  gUiTimeHitX = 0, gUiTimeHitY = 0, gUiTimeHitW = 0, gUiTimeHitH = 0;
+
 // ---- 升级进度遮罩 (由 loop 更新快照; 绘制时叠加在画面中央) ----
 static bool    gOtaUiActive = false;   // 是否正在显示升级遮罩
 static uint8_t gOtaUiState  = 0;       // OTA 状态 (1~6, 含义见 .ino gOtaState)
@@ -511,6 +515,7 @@ static void uiOnlineStats(int& live, int& tot) {
 // 顶部状态栏: 左侧显示 日期 / 星期 / 时间 (按空间自适应字号), 右侧状态胶囊 (在线台数/更新时间 等)
 static void uiTopBar(const char* overrideStat, uint16_t overrideCol) {
   canvas.fillRect(0, 0, UI_W, 52, U_BG);
+  gUiBatHitW = 0; gUiTimeHitW = 0;          // 热区随本次绘制重建
 
   // ---- 右侧状态胶囊 (先算宽度, 用于左区可用空间) ----
   String s; uint16_t col;
@@ -570,6 +575,9 @@ static void uiTopBar(const char* overrideStat, uint16_t overrideCol) {
     } else {
       uiText(UF16, (gBatPct >= 60) ? U_IN : U_TEXT, ps, cx + batBodyW / 2, iy, UA_CENTER, UV_MID);
     }
+    // 电池胶囊热区 (外扩 4px 方便手指双击)
+    gUiBatHitX = (int16_t)(bpx - 4); gUiBatHitY = (int16_t)(batPy - 4);
+    gUiBatHitW = (int16_t)(batW + 8); gUiBatHitH = (int16_t)(batPh + 8);
   }
 
   // ---- 左侧: 日期 星期 时间 (取消原标题) ----
@@ -614,13 +622,28 @@ static void uiTopBar(const char* overrideStat, uint16_t overrideCol) {
     int cx = (back + rightLim) / 2;   // 时间居中位置
     if (cx - lastW / 2 >= back + gap / 2 && cx + lastW / 2 <= rightLim) {
       uiText(tf, cols[n - 1], parts[n - 1], cx, 26, UA_CENTER, UV_MID);
+      gUiTimeHitX = (int16_t)(cx - lastW / 2 - 10); gUiTimeHitW = (int16_t)(lastW + 20);
     } else if (x + lastW <= px - 8) {
       uiText(tf, cols[n - 1], parts[n - 1], x, 26, UA_LEFT, UV_MID);
+      gUiTimeHitX = (int16_t)(x - 8); gUiTimeHitW = (int16_t)(lastW + 16);
     }
   } else {
-    if (x + lastW <= px - 8) uiText(tf, cols[0], parts[0], x, 26, UA_LEFT, UV_MID);
+    if (x + lastW <= px - 8) {
+      uiText(tf, cols[0], parts[0], x, 26, UA_LEFT, UV_MID);
+      gUiTimeHitX = (int16_t)(x - 8); gUiTimeHitW = (int16_t)(lastW + 16);
+    }
   }
+  if (gUiTimeHitW > 0) { gUiTimeHitY = 4; gUiTimeHitH = 44; }
   canvas.fillRect(0, 52, UI_W, 1, U_LINE);
+}
+
+// 顶栏点击热区: 1=电池胶囊 (双击切换 180° 旋转), 2=时间 (双击播报语音), 0=其它
+static int uiTopTapZone(int x, int y) {
+  if (gUiBatHitW > 0 && x >= gUiBatHitX && x < gUiBatHitX + gUiBatHitW &&
+      y >= gUiBatHitY && y < gUiBatHitY + gUiBatHitH) return 1;
+  if (gUiTimeHitW > 0 && x >= gUiTimeHitX && x < gUiTimeHitX + gUiTimeHitW &&
+      y >= gUiTimeHitY && y < gUiTimeHitY + gUiTimeHitH) return 2;
+  return 0;
 }
 
 // ============================ 第 0 页: 总览 (逆变一体机 + 电表) ============================
@@ -2062,6 +2085,7 @@ static void uiDrawSetupScreen() {
 static void uiDrawIpScreen() {
   if (!gUiReady) return;
   gUiScreen = UI_SCR_IP;
+  gUiBatHitW = 0; gUiTimeHitW = 0;          // 本画面无顶栏, 清掉上一画面的顶栏热区
   canvas.fillSprite(U_BG);
 
   String ip = WiFi.localIP().toString();
