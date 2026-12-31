@@ -179,8 +179,9 @@ static constexpr const char* BASE_OVERSEAS = "esa-api.solarahorizon.cn";
 static esp_lcd_panel_handle_t gPanel  = nullptr;
 static bool                   gUiReady = false;
 static lgfx::LGFX_Sprite      canvas;
-static uint16_t*              gPanelFb = nullptr;    // RGB 面板自带帧缓冲 (PSRAM)
-static uint16_t*              gFlushBuf = nullptr;    // (已废弃) 旧版整屏字节交换中转缓冲; 现在画布原生小端直推面板
+static uint16_t*              gPanelFb = nullptr;    // RGB 面板帧缓冲 0 (PSRAM)
+static uint16_t*              gPanelFb2 = nullptr;   // RGB 面板帧缓冲 1 (PSRAM, 双缓冲用)
+static int8_t                 gPanelFbCur = 0;       // 当前在扫描的帧缓冲下标 (与驱动 cur_fb_index 同步)
 static uint32_t               gDbgDrawUs = 0, gDbgFlushUs = 0, gDbgSwapUs = 0, gDbgPushUs = 0;   // 渲染耗时诊断 (us)
 static bool                   gRot180 = false;      // 屏幕内容旋转 180° (网页「显示语音」开关): 绘制时由画布 setRotation(2) + ui_text 坐标翻转实现
 static volatile bool          gRotDirty = false;    // 旋转设置变更, 等待 loop 任务重绘/重刷
@@ -204,8 +205,12 @@ static bool initRgbPanel() {
   c.timings.flags.pclk_idle_high  = 0;
   c.data_width            = 16;
   c.bits_per_pixel        = 16;
-  c.num_fbs               = 1;
-  // 帧缓冲在 PSRAM 里, 启用 DRAM bounce buffer 供 DMA 搬运 (两块 800x20 像素 ≈ 64KB 内部 RAM),
+  c.num_fbs               = 2;
+  // 双帧缓冲 (各 800x480 RGB565 ≈ 768KB, 放 PSRAM): 整屏刷新时先画进「另一块」帧缓冲,
+  // 再把这块帧缓冲的地址作为 color_data 传给 draw_bitmap, 驱动置 cur_fb_index 后由
+  // bounce buffer 在帧首 (绕回 bounce_pos=0 时取 bb_fb_index=cur_fb_index) 原子切到新帧,
+  // 屏上不会出现原地覆盖单缓冲造成的半旧半新撕裂/抖动。
+  // 帧缓冲在 PSRAM 里, 仍启用 DRAM bounce buffer 供 DMA 搬运 (两块 800x10 行 ≈ 32KB 内部 RAM),
   // 否则 Wi-Fi 等抢占 PSRAM 带宽时 LCD 取数不及时会整屏闪烁
   c.bounce_buffer_size_px = 800 * 20;
   c.dma_burst_size        = 64;
@@ -240,23 +245,32 @@ static bool initRgbPanel() {
   }
   e = esp_lcd_panel_reset(gPanel);
   if (e == ESP_OK) e = esp_lcd_panel_init(gPanel);
-  void* fb = nullptr;
-  esp_lcd_rgb_panel_get_frame_buffer(gPanel, 1, &fb);
-  gPanelFb = (uint16_t*)fb;
+  void* fb0 = nullptr; void* fb1 = nullptr;
+  esp_lcd_rgb_panel_get_frame_buffer(gPanel, 2, &fb0, &fb1);
+  gPanelFb  = (uint16_t*)fb0;
+  gPanelFb2 = (uint16_t*)fb1;
   // 画布已改为 rgb565_nonswapped (原生小端), 与面板帧缓冲同格式, 无需中转/字节交换缓冲
-  Serial.printf("[LCD] ST7262 800x480 RGB565 ready (12MHz), fb=%p, init=%d\n", fb, (int)e);
+  Serial.printf("[LCD] ST7262 800x480 RGB565 ready (12MHz), fb0=%p fb1=%p, init=%d\n", fb0, fb1, (int)e);
   return e == ESP_OK;
 }
 
+// 整屏刷新 (双缓冲): 把画布整幅拷进「当前未在扫描」的那块帧缓冲, 再把该帧缓冲地址交给
+// draw_bitmap -> 驱动把 cur_fb_index 指过去, bounce buffer 在下一帧帧首切到新帧 (无撕裂)。
+// 没有第二块帧缓冲时退回原来的单缓冲原地覆盖。
 static void flushCanvas() {
   if (!gPanel || !gUiReady) return;
   uint32_t t0 = micros();
   const uint16_t* src = (const uint16_t*)canvas.getBuffer();
   if (!src) return;
-  // 画布 = rgb565_nonswapped (原生小端 RGB565), 与 RGB 面板帧缓冲格式一致:
-  // 直接整屏推屏 (驱动内部用 DRAM bounce buffer 做 DMA 搬运), 省掉原来 ~100ms 的整屏字节交换。
-  // 绝不能直接写面板帧缓冲: CPU 与面板扫描同时访问同一块内存会撕裂/滚动/闪跳。
-  esp_lcd_panel_draw_bitmap(gPanel, 0, 0, 800, 480, src);
+  if (gPanelFb2) {
+    int nb = gPanelFbCur ^ 1;
+    uint16_t* dst = (nb == 0) ? gPanelFb : gPanelFb2;
+    if (dst != src) memcpy(dst, src, (size_t)800 * 480 * 2);
+    gPanelFbCur = nb;
+    esp_lcd_panel_draw_bitmap(gPanel, 0, 0, 800, 480, dst);
+  } else {
+    esp_lcd_panel_draw_bitmap(gPanel, 0, 0, 800, 480, src);
+  }
   uint32_t t1 = micros();
   gDbgSwapUs = 0;
   gDbgPushUs = t1 - t0;
@@ -1376,7 +1390,7 @@ static const char* rstReasonStr(int r) {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.25";
+static const char FW_VERSION[] = "V0.0.26";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -3857,14 +3871,15 @@ void loop() {
     else uiRender();
   }
 
-  // 设备自身锂电池采样 (每 5 秒): 电量/充电状态变化时重绘看板 (底部右侧电量)
+  // 设备自身锂电池采样 (每 5 秒): 电量/充电状态变化时刷新顶栏电池胶囊
+  // (只重绘/推顶栏横带, 不再整屏重绘+推屏, 避免电量变化时画面抖动一下)
   {
     static int lastPct = -2; static uint8_t lastChg = 2;
     batChgPoll();
     batSample();
     if (gBatOk && gUiScreen == UI_SCR_DASH && !gOtaUiActive && (gBatPct != lastPct || gBatChg != lastChg)) {
       lastPct = gBatPct; lastChg = gBatChg;
-      if (!gNetDirty && !gWxDirty) uiRender();
+      if (!gNetDirty && !gWxDirty) uiTopBarRefresh();
     }
   }
 

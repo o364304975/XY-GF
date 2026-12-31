@@ -2246,7 +2246,19 @@ static void uiRender() {
   gUiRenderMs = millis();
 }
 
-// 分钟级刷新: 仅当分钟变化时重绘顶栏 (时间显示 HH:MM, 不显示秒), 不重绘整页
+// 只重绘顶栏并推顶栏那一条横带 (~9ms), 用于电量/充电状态/分钟变化:
+// 之前这几种变化都走整屏 flushCanvas() (~82ms, 约 5 帧), 单帧缓冲原地覆盖 + 面板扫描同时读 PSRAM,
+// 会看到画面周期性「抖一下/闪一下」; 只推顶栏 53 行即可 (与 uiTopBar 填充区域一致)。
+static void uiTopBarRefresh() {
+  if (!gUiReady || gUiScreen != UI_SCR_DASH || gOtaUiActive) return;
+  if (gUiPage == 2 && gWxAlertOpen) { uiRender(); return; }   // 天气预警弹框可能盖到顶栏 -> 整屏重绘
+  if (gDataMux) xSemaphoreTake(gDataMux, portMAX_DELAY);
+  uiTopBar(nullptr, 0);                     // 内部会先填充 0..52 区域
+  if (gDataMux) xSemaphoreGive(gDataMux);
+  flushCanvasBand(0, 53);
+}
+
+// 分钟级刷新: 仅当分钟变化时重绘顶栏 (时间显示 HH:MM, 不显示秒), 只推顶栏横带, 不重绘整页
 static void uiClockTick() {
   static int lastMin = -1;
   static uint32_t lastChkMs = 0;
@@ -2261,10 +2273,7 @@ static void uiClockTick() {
   int curMin = tv.tm_hour * 60 + tv.tm_min;
   if (curMin == lastMin) return;
   lastMin = curMin;
-  if (gDataMux) xSemaphoreTake(gDataMux, portMAX_DELAY);
-  uiTopBar(nullptr, 0);                     // 内部会先填充 0..52 区域
-  if (gDataMux) xSemaphoreGive(gDataMux);
-  flushCanvas();
+  uiTopBarRefresh();
 }
 
 // 任意交互 (触摸/翻页/翻月) 都重新开始无操作倒计时

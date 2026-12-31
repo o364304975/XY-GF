@@ -8,7 +8,7 @@
 | 项目 | 参数 |
 | --- | --- |
 | 主控 | ESP32-S3-WROOM-1，16MB Flash，8MB OPI PSRAM |
-| 屏幕 | ST7262 800×480 RGB565 并口 RGB，12MHz（bounce 800×20） |
+| 屏幕 | ST7262 800×480 RGB565 并口 RGB，12MHz（bounce 800×20；双帧缓冲 2×768KB 于 PSRAM，整屏刷新由 bounce 在帧边界原子切换，避免撕裂/抖动） |
 | 触摸 | GT911（I2C SDA=19 / SCL=20 / RST=38，地址 0x5D） |
 | 功放 | NS4168 I2S（DOUT=17 / BCLK=0 / LRC=18），I2S 时钟常开持续输出零数据保持正常静态 |
 | 设备电池采样 | BAT+ 经 R32 33K / R33 100K 分压（中点原 R31 空位），飞线至 IO10（ADC1_CH9，占用 TF_CS，启用 TF 卡需改接）；顶栏最右侧电池图标内显示百分比 |
@@ -111,7 +111,7 @@ esptool --chip esp32s3 -p COM19 -b 460800 write_flash 0x10000 firmware/release/s
 
 ```json
 {
-  "version": "V0.0.25",
+  "version": "V0.0.26",
   "file": "firmware/release/solar_display_jc8048w550_app.bin"
 }
 ```
