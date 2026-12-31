@@ -1356,7 +1356,7 @@ static const char* rstReasonStr(int r) {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.21";
+static const char FW_VERSION[] = "V0.0.22";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 

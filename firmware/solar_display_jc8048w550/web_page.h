@@ -28,22 +28,24 @@ static const char PAGE_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
 <style>
 :root{--bg:#0b1020;--card:#141a2e;--in:#0e1426;--line:#25304d;--text:#e8edf7;--mut:#8b96ad;--acc:#22d3ee;--ok:#34d399;--warn:#fbbf24;--err:#f87171}
 *{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;padding:16px}
-.wrap{max-width:1080px;margin:0 auto}
+.wrap{max-width:1080px;margin:0 auto;width:100%}
 h1{font-size:19px;margin:0}
-.top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+.top{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;margin-bottom:12px}
 .pill{font-size:12px;padding:3px 10px;border-radius:99px;border:1px solid var(--line);color:var(--mut);white-space:nowrap}
 .pill.ok{color:var(--ok);border-color:#14532d}
 .pill.warn{color:var(--warn);border-color:#78350f}
 .pill.err{color:var(--err);border-color:#7f1d1d}
-.tabs{display:flex;gap:6px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:5px;margin-bottom:14px;position:sticky;top:8px;z-index:20}
+.tabs{display:flex;gap:6px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:5px;margin-bottom:14px;position:sticky;top:8px;z-index:20;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
 .tab{flex:1;background:none;border:0;color:var(--mut);font-size:14px;padding:9px 4px;border-radius:8px;cursor:pointer;font-weight:600;white-space:nowrap}
 .tab.active{background:rgba(34,211,238,.14);color:var(--acc)}
 .page{display:none}
 .page.show{display:block}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:14px}
-.card h2{font-size:14px;margin:0 0 10px;color:var(--mut);font-weight:600;letter-spacing:.3px;display:flex;justify-content:space-between;gap:10px}
-.card h2 span{font-weight:400}
+.card h2{font-size:14px;margin:0 0 10px;color:var(--mut);font-weight:600;letter-spacing:.3px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:2px 10px}
+.card h2 span{font-weight:400;min-width:0;overflow-wrap:anywhere}
 .tiles{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
 .tile{background:var(--in);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-height:64px}
 .tile .k{font-size:12px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -232,6 +234,120 @@ body.ap .tab[data-p="dash"],body.ap .tab[data-p="data"]{display:none}
 .cfg input[type=file]{padding:9px 10px;font-size:16px}
 button.ghost.danger{border-color:#7f1d1d;color:#f87171}
 @media (max-width:640px){.sysgrid{grid-template-columns:1fr}}
+
+/* ================= 响应式适配: 手机 / 平板 / PC ================= */
+/* 平板窄屏 (<=900px): 标签栏可横向滑动, 不再挤压变形 */
+@media (max-width:900px){
+  .tabs{gap:4px}
+  .tab{flex:0 0 auto;padding:9px 12px}
+}
+/* 手机 (<=640px) */
+@media (max-width:640px){
+  body{padding:10px}
+  .wrap{max-width:100%}
+  .top{gap:6px 8px;margin-bottom:10px}
+  .top h1{font-size:17px}
+  .top .pill{font-size:11px;padding:2px 8px}
+  /* 标签栏: 4 列网格两行, 8 个标签全部可见, 无需横向滚动 */
+  .tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:4px;position:sticky;top:4px}
+  body.ap .tabs{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .tab{flex:none;padding:8px 2px;font-size:12px;line-height:1.25;border-radius:8px;text-align:center;overflow:hidden;text-overflow:ellipsis}
+  .card{padding:12px;border-radius:12px;margin-bottom:10px}
+  .card h2{gap:2px 10px;font-size:13px}
+  /* 配置页字号下调到手机合适尺寸 (输入框 >=16px, 避免 iOS 聚焦自动放大) */
+  .cfg.card h2{font-size:16px}
+  .cfg label{font-size:14px;margin:10px 0 4px}
+  .cfg input,.cfg select{font-size:16px;padding:10px 12px;border-radius:9px}
+  .cfg .dd-btn{font-size:16px;padding:10px 12px}
+  .cfg .dd-item{font-size:15px;padding:11px 12px}
+  .cfg .dd-item .m{font-size:12px}
+  .cfg .cand{font-size:15px;padding:10px 12px}
+  .cfg .cand b{font-size:16px}
+  .cfg .pick{font-size:13px}
+  .cfg .pw input{padding-right:62px}
+  .cfg .pw button{font-size:14px;padding:0 8px}
+  .cfg button.btn{font-size:16px;padding:12px 18px;border-radius:10px}
+  .cfg button.ghost{font-size:14px;padding:10px 14px}
+  .cfg .hint{font-size:12px;line-height:1.6}
+  .cfg .msg{font-size:13px}
+  .cfg .kv{font-size:14px;padding:8px 0}
+  .cfg .sysitem .k{font-size:12px}
+  .cfg .sysitem .v{font-size:14px}
+  .cfg pre{font-size:11px}
+  .cfg code{font-size:12px}
+  .cfg input[type=file]{font-size:13px;padding:8px}
+  .cfg .devrow{gap:6px;margin-top:8px}
+  .cfg .devrow .idx{font-size:13px;width:22px}
+  .cfg .devrow .clr{font-size:18px;padding:8px 12px}
+  /* 多列输入: 手机改为单列纵向排列, 不再挤成一条 */
+  .row{flex-direction:column;gap:2px}
+  .row>*{flex:none !important;width:100%;min-width:0}
+  .row>*>button{width:100%}
+  /* 设备管理每行: 第一行 序号+备注名+清空, 第二行 设备 ID 占满整行 */
+  .devrow{display:grid;grid-template-columns:22px minmax(0,1fr) 40px;grid-template-areas:"i n c" "i d d";gap:6px;align-items:center}
+  .devrow .idx{grid-area:i;width:auto}
+  .devrow .dname{grid-area:n;width:100%}
+  .devrow .did{grid-area:d;width:100%}
+  .devrow .clr{grid-area:c;width:100%}
+  /* 天气候选城市: 省份信息换行显示, 不再被截断 */
+  .cand{flex-wrap:wrap}
+  .cand .adm{flex:1 1 100%;order:3;white-space:normal;line-height:1.4}
+  /* 开关行 */
+  .swrow{gap:10px;padding:10px}
+  .swrow .swb{gap:6px}
+  .swrow .swb button{padding:9px 12px;font-size:14px}
+  /* 看板 */
+  .dpanel{padding:10px 12px;border-radius:12px}
+  .phead{gap:6px}
+  .ptitle{font-size:15px}
+  .pstat{font-size:12px}
+  .pmid{position:static;transform:none;flex:1 1 auto;min-width:0;text-align:center;font-size:12px;overflow:hidden;text-overflow:ellipsis}
+  .grid3 .cell{padding:6px}
+  .grid3 .cell .k{font-size:11px}
+  .grid3 .cell .v{font-size:15px}
+  .bats{gap:8px}
+  .bats .cell.big .v{font-size:56px}
+  .bats .cell.big .v.long{font-size:42px}
+  .prog{margin-top:8px}
+  .overlay{padding:16px}
+  .overlay h3{font-size:20px}
+  .overlay p{font-size:15px}
+  .ipbanner{padding:14px 12px}
+  .ipbanner .ipv{font-size:24px}
+  .ipbanner .ipd{font-size:15px}
+}
+/* 小屏手机 (<=480px) */
+@media (max-width:480px){
+  .tiles .tile{padding:8px 10px}
+  .tiles .tile .v{font-size:16px}
+  .devhead .nm{font-size:14px}
+  /* 逆变器: 右侧大数字区改为整行排在下方, 3 个小格并排 */
+  .dpanel .pbody{flex-direction:column}
+  .side{width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+  .side .cell.big{grid-column:1/-1;padding:10px 8px}
+  .side .cell.big .v{font-size:56px}
+  .side .cell.big .v.long{font-size:42px}
+  /* 电池: 两个小格并排, 剩余电量整行大数字 */
+  .batl{grid-template-rows:none;grid-template-columns:repeat(2,minmax(0,1fr));flex:none;width:100%}
+  .bats .cell.big{padding:12px 8px}
+  .bats .cell.big .v{font-size:64px}
+  .bats .cell.big .v.long{font-size:46px}
+  .actions{gap:8px;align-items:stretch}
+  .actions .btn,.actions .ghost{flex:1 1 auto;text-align:center}
+  .actions .hint{flex:1 1 100%}
+  .sysgrid{grid-template-columns:1fr}
+}
+/* 超窄屏 (<=360px) */
+@media (max-width:360px){
+  .top h1{font-size:16px}
+  .tab{font-size:11px}
+  .grid3 .cell{padding:5px}
+  .grid3 .cell .v{font-size:14px}
+  .side .cell.big .v{font-size:46px}
+  .side .cell.big .v.long{font-size:36px}
+  .bats .cell.big .v{font-size:52px}
+  .bats .cell.big .v.long{font-size:38px}
+}
 </style>
 </head>
 <body>
