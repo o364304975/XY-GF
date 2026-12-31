@@ -79,6 +79,10 @@ static constexpr int TP_RST = 38;
 static constexpr int I2S_DOUT = 17;
 static constexpr int I2S_BCLK = 0;
 static constexpr int I2S_LRC  = 18;
+// V0.0.27 功放使能 (NS4168 CTRL / SD_MD): 硬件改接 IO13 -> SD_MD, 并在 IO13 对 GND 加 1k 下拉.
+// 未开机/复位时 IO13 高阻, 板上 10k 上拉与 1k 下拉分压约 0.3V -> CTRL 低 -> 功放关断, 喇叭无声;
+// 开机后固件在 I2S 静音时钟稳定后才把 IO13 拉高使能功放, 避免上电/复位期间 I2S 悬空被放大成呲啦声.
+static constexpr int AMP_EN   = 13;
 
 // 前置声明 (arduino 自动原型插在文件开头, 早于下方结构体定义, 需要提前声明类型)
 struct KV;
@@ -1390,7 +1394,7 @@ static const char* rstReasonStr(int r) {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.26";
+static const char FW_VERSION[] = "V0.0.27";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -1528,6 +1532,16 @@ struct VoiceJob { uint8_t n; uint8_t seq[VOICE_SEQ_MAX]; };
 // 异常静态: 上电未播报前实测喇叭两端 1.7V 直流压差, 停钟后虽为 0V 差分但仍从喇叭听到电流声。
 // 因此 I2S 通道上电初始化后一直保持使能, DMA 自动补零持续输出静音 (8kHz 16bit 单声道,
 // BCLK 256kHz, 功耗可忽略), 功放始终停在正常静态 (2.5V 共模 / 0V 差分 / 无底噪)。
+// V0.0.27 功放使能控制: 先等 I2S 时钟持续输出静音(全 0)后再打开 NS4168, 避免开启瞬间爆音.
+// 开机后保持使能 (I2S 常开静音时钟), 关机/复位时由外部 1k 下拉把 CTRL 拉低关断.
+static bool gAmpOn = false;
+static void ampEnable(bool on) {
+  pinMode(AMP_EN, OUTPUT);
+  digitalWrite(AMP_EN, on ? HIGH : LOW);
+  gAmpOn = on;
+  Serial.printf("[VOICE] amp %s (IO%d=%d)\n", on ? "ON" : "OFF", AMP_EN, on ? 1 : 0);
+}
+
 static bool voiceI2sInit() {
   if (gVoiceI2S) return true;
   i2s_chan_config_t cc = {};
@@ -1644,7 +1658,9 @@ static void voicePlaySeq(const uint8_t* seq, int n) {
 // (tRL 约 1.1s) 进入正常静态; 之后不关通道, 空闲期间 BCLK/LRC 持续、数据为 0 -> 无电流声。
 static void voiceAmpPrime() {
   if (!voiceI2sStart()) return;
-  voiceWriteSilence(480);
+  voiceWriteSilence(480);              // 先让 I2S 时钟 + DMA 稳定输出全 0 (约 30ms)
+  vTaskDelay(pdMS_TO_TICKS(40));
+  ampEnable(true);                     // 时钟稳定后再使能 NS4168, 未开机时它保持关断
   vTaskDelay(pdMS_TO_TICKS(1200));
   Serial.println("[VOICE] amp prime done, idle clock kept running (zero data)");
 }
@@ -3449,6 +3465,7 @@ static void handleSysInfo() {
   doc["idlemin"] = cfg.idleMin;
   doc["page"] = gUiPage;
   doc["ui_scr"] = (int)gUiScreen;    // 0=无 1=配网 2=连接 3=IP引导 4=看板 5=设置
+  doc["amp_en"] = gAmpOn ? 1 : 0;    // 0=功放关断 (未开机/启动前), 1=已使能
   doc["brief"] = (WiFi.status() == WL_CONNECTED) ? (WiFi.localIP().toString() + " (" + WiFi.RSSI() + "dBm)") : String("");
   sendJson(200, doc);
 }
@@ -3735,6 +3752,8 @@ void setup() {
   pinMode(I2S_DOUT, OUTPUT); digitalWrite(I2S_DOUT, LOW);
   pinMode(I2S_BCLK, OUTPUT); digitalWrite(I2S_BCLK, LOW);
   pinMode(I2S_LRC,  OUTPUT); digitalWrite(I2S_LRC,  LOW);
+  // V0.0.27: 功放使能脚先拉低 (硬件 1k 下拉保证未开机时 CTRL 低电平关断), 等 I2S 静音时钟稳定后再开
+  pinMode(AMP_EN, OUTPUT); digitalWrite(AMP_EN, LOW);
   Serial.begin(115200);
   delay(200);
   Serial.println("\n[BOOT] solar multi-device dashboard (up to 6 devices) + weather/voice");
