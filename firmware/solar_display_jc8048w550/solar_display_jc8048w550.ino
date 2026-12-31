@@ -1376,7 +1376,7 @@ static const char* rstReasonStr(int r) {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.24";
+static const char FW_VERSION[] = "V0.0.25";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -1845,19 +1845,7 @@ static void speakWeather() {
 // 解析 "07:30,12:00" -> 分钟数组, 返回个数
 static constexpr int MAX_VOICE_TIMES = 6;
 static int parseVoiceTimes(const String& s, uint16_t* out) {
-  int cnt = 0;
-  String t = s;
-  while (t.length() && cnt < MAX_VOICE_TIMES) {
-    int comma = t.indexOf(',');
-    String one = (comma >= 0) ? t.substring(0, comma) : t;
-    t = (comma >= 0) ? t.substring(comma + 1) : String("");
-    one.trim();
-    if (!one.length()) continue;
-    int h = -1, m = -1;
-    if (sscanf(one.c_str(), "%d:%d", &h, &m) == 2 && h >= 0 && h < 24 && m >= 0 && m < 60)
-      out[cnt++] = (uint16_t)(h * 60 + m);
-  }
-  return cnt;
+  return uiSetParseTimes(s, out, MAX_VOICE_TIMES);
 }
 
 // 定时播报检查 (loop 每 ~0.4 秒调用): 到点且 voiceOn 时播报一次
@@ -1915,13 +1903,13 @@ static void settingsRedrawRow(int row) {
 // 应用滑块值: finalize=false 拖动中即时预览, true 松手落盘
 static void settingsApplySlider(int row, uint8_t pct, bool finalize) {
   if (pct > 100) pct = 100;
-  if (row == SET_ROW_VOL) {
+  if (row == SET_ROW_VOICE) {
     cfg.voiceVol = pct;
     if (finalize) {
       saveConfig();
       Serial.printf("[SET] voice volume -> %u%%\n", (unsigned)pct);
     }
-  } else if (row == SET_ROW_BRIGHT) {
+  } else if (row == SET_ROW_SCREEN) {
     cfg.bright = pct;
     gLightPreviewUntil = 0;
     lightApply(pct);                   // 拖动即时生效
@@ -1946,55 +1934,99 @@ static void settingsTap(int x, int y) {
   if (uiSetBackHit(x, y)) { settingsClose(); return; }
   int which = -1;
   int row = uiSetToggleHit(x, y, &which);
-  if (row >= 0) {
-    if (row == SET_ROW_ROT) {
-      bool nv = (which == 1);          // 左按钮 0°, 右按钮 180°
-      if (nv != cfg.rot180) {
-        cfg.rot180 = nv;
-        gRot180 = nv;
-        saveConfig();
-        gRotDirty = true;              // loop 切换画布旋转并重绘设置界面
-        Serial.printf("[SET] rot180 -> %d\n", nv ? 1 : 0);
-      }
-      return;
+  if (row == SET_ROW_SCREEN) {
+    bool nv = (which == 1);            // 左按钮 0°, 右按钮 180°
+    if (nv != cfg.rot180) {
+      cfg.rot180 = nv;
+      gRot180 = nv;
+      saveConfig();
+      gRotDirty = true;                // loop 切换画布旋转并重绘设置界面
+      Serial.printf("[SET] rot180 -> %d\n", nv ? 1 : 0);
     }
-    if (row == SET_ROW_VOICE) {
-      bool nv = (which == 0);          // 左按钮 开启, 右按钮 关闭
-      if (nv != cfg.voiceOn) {
-        cfg.voiceOn = nv;
-        saveConfig();
-        gVoiceSpokeStamp = "";
-        settingsRedrawRow(row);
-        Serial.printf("[SET] voice %s\n", nv ? "on" : "off");
-      }
-      return;
-    }
-    if (row == SET_ROW_NIGHT) {
-      bool nv = (which == 0);
-      if (nv != cfg.nightOn) {
-        cfg.nightOn = nv;
-        saveConfig();
-        gLightPreviewUntil = 0;
-        lightService(true);
-        settingsRedrawRow(row);
-        Serial.printf("[SET] night mode %s\n", nv ? "on" : "off");
-      }
-      return;
-    }
+    return;
   }
-  int delta = 0;
-  row = uiSetTimeBtnHit(x, y, &delta);
-  if (row >= 0) {
-    uint16_t v = (row == SET_ROW_NFROM) ? cfg.nightFrom : cfg.nightTo;
+  if (row == SET_ROW_VOICE) {
+    bool nv = (which == 0);            // 左按钮 开启, 右按钮 关闭
+    if (nv != cfg.voiceOn) {
+      cfg.voiceOn = nv;
+      saveConfig();
+      gVoiceSpokeStamp = "";
+      settingsRedrawRow(row);
+      Serial.printf("[SET] voice %s\n", nv ? "on" : "off");
+    }
+    return;
+  }
+  if (row == SET_ROW_NIGHT) {
+    bool nv = (which == 0);
+    if (nv != cfg.nightOn) {
+      cfg.nightOn = nv;
+      saveConfig();
+      gLightPreviewUntil = 0;
+      lightService(true);
+      settingsRedrawRow(row);
+      Serial.printf("[SET] night mode %s\n", nv ? "on" : "off");
+    }
+    return;
+  }
+  // 夜晚行: 开始/结束时间 ±30 分钟 (which 0=开始- 1=开始+ 2=结束- 3=结束+)
+  row = uiSetNightTimeHit(x, y, &which);
+  if (row == SET_ROW_NIGHT) {
+    bool isFrom = (which < 2);
+    int delta = ((which & 1) == 0) ? -30 : 30;
+    uint16_t v = isFrom ? cfg.nightFrom : cfg.nightTo;
     int nv = ((int)v + delta) % 1440;
     if (nv < 0) nv += 1440;
-    if (row == SET_ROW_NFROM) cfg.nightFrom = (uint16_t)nv;
-    else                      cfg.nightTo   = (uint16_t)nv;
+    if (isFrom) cfg.nightFrom = (uint16_t)nv;
+    else        cfg.nightTo   = (uint16_t)nv;
     saveConfig();
     gLightPreviewUntil = 0;
     lightService(true);
-    settingsRedrawRow(row);
-    Serial.printf("[SET] %s -> %02d:%02d\n", (row == SET_ROW_NFROM) ? "night from" : "night to", nv / 60, nv % 60);
+    settingsRedrawRow(SET_ROW_NIGHT);
+    Serial.printf("[SET] %s -> %02d:%02d\n", isFrom ? "night from" : "night to", nv / 60, nv % 60);
+    return;
+  }
+  // 播报时间行: 点击时间片切换选中项
+  int chip = uiSetVTimeChipHit(x, y);
+  if (chip >= 0) {
+    if (gSetVTimeSel != (uint8_t)chip) {
+      gSetVTimeSel = (uint8_t)chip;
+      settingsRedrawRow(SET_ROW_VTIME);
+      Serial.printf("[SET] voice time select #%d\n", chip);
+    }
+    return;
+  }
+  // 播报时间行: - / + 调整选中时刻 ±30 分钟
+  row = uiSetVTimeBtnHit(x, y, &which);
+  if (row == SET_ROW_VTIME) {
+    uint16_t arr[SET_VTIME_MAX];
+    int cnt = uiSetParseTimes(cfg.voiceTimes, arr, SET_VTIME_MAX);
+    if (cnt <= 0) {
+      if (which == 1) {
+        cfg.voiceTimes = "08:00";
+        saveConfig();
+        gSetVTimeSel = 0;
+        settingsRedrawRow(SET_ROW_VTIME);
+        Serial.println("[SET] voice time add 08:00");
+      }
+      return;
+    }
+    if (gSetVTimeSel >= cnt) gSetVTimeSel = 0;
+    int nv = (int)arr[gSetVTimeSel] + ((which == 0) ? -30 : 30);
+    nv = ((nv % 1440) + 1440) % 1440;
+    arr[gSetVTimeSel] = (uint16_t)nv;
+    String s;
+    for (int i = 0; i < cnt; ++i) {
+      char tb[8];
+      snprintf(tb, sizeof(tb), "%02u:%02u", (unsigned)(arr[i] / 60), (unsigned)(arr[i] % 60));
+      if (i) s += ",";
+      s += tb;
+    }
+    cfg.voiceTimes = s;
+    saveConfig();
+    gVoiceSpokeStamp = "";
+    settingsRedrawRow(SET_ROW_VTIME);
+    Serial.printf("[SET] voice time #%u -> %02d:%02d (%s)\n",
+                  (unsigned)gSetVTimeSel, nv / 60, nv % 60, cfg.voiceTimes.c_str());
     return;
   }
 }

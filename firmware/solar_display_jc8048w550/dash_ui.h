@@ -1916,14 +1916,23 @@ static inline void uiFillScreen(uint16_t color) {
 }
 
 // ============================ 设置界面 (右下角齿轮进入) ============================
-// 8 行: 屏幕方向 / 语音开关 / 播报音量 / 屏幕亮度 / 夜晚降亮 / 夜晚开始 / 夜晚结束 / 夜晚亮度
+// 5 行布局 (返回按钮在右上角):
+//   1) 屏幕: 屏幕方向 0°/180° + 屏幕亮度滑块
+//   2) 语音: 语音开关 + 播报音量滑块
+//   3) 播报时间: 时刻列表(最多6个, 点击选中) + / - 每次 ±30 分钟
+//   4) 夜晚: 夜晚降亮 + 夜晚开始/结束时间 (±30 分钟)
+//   5) 夜晚亮度滑块
 // 触摸交互在 .ino touchPoll() 中处理 (可访问 saveConfig / lightApply / gRotDirty 等)
 static const char TXT_SET_TITLE[]   = "设置";
 static const char TXT_SET_BACK[]    = "返回";
 static const char TXT_SET_ROT[]     = "屏幕方向";
+static const char TXT_SET_BRIGHT_S[]= "亮度";
 static const char TXT_SET_VOICE[]   = "语音开关";
 static const char TXT_SET_VOL[]     = "播报音量";
+static const char TXT_SET_VOL_S[]   = "音量";
 static const char TXT_SET_BRIGHT[]  = "屏幕亮度";
+static const char TXT_SET_VTIME[]   = "播报时间";
+static const char TXT_SET_VNONE[]   = "未设定";
 static const char TXT_SET_NIGHT[]   = "夜晚降亮";
 static const char TXT_SET_NFROM[]   = "夜晚开始";
 static const char TXT_SET_NTO[]     = "夜晚结束";
@@ -1934,18 +1943,56 @@ static const char TXT_SET_DEG0[]    = "0°";
 static const char TXT_SET_DEG180[]  = "180°";
 
 enum SetRow : uint8_t {
-  SET_ROW_ROT = 0, SET_ROW_VOICE, SET_ROW_VOL, SET_ROW_BRIGHT,
-  SET_ROW_NIGHT, SET_ROW_NFROM, SET_ROW_NTO, SET_ROW_NBRIGHT, SET_ROW_COUNT
+  SET_ROW_SCREEN = 0,   // 屏幕方向 + 屏幕亮度
+  SET_ROW_VOICE,        // 语音开关 + 播报音量
+  SET_ROW_VTIME,        // 播报时间设定
+  SET_ROW_NIGHT,        // 夜晚降亮 + 夜晚开始/结束
+  SET_ROW_NBRIGHT,      // 夜晚亮度
+  SET_ROW_COUNT
 };
-static constexpr int SET_X = 12, SET_W = UI_W - 24, SET_H = 44, SET_GAP = 6, SET_Y0 = 62;
-static constexpr int SET_SL_X0 = 260, SET_SL_W = 420, SET_SL_H = 12;   // 滑块轨道
-static constexpr int SET_BTN_Y_OFF = 7, SET_BTN_W = 112, SET_BTN_H = 30;   // 开关按钮
-static constexpr int SET_BTN0_X = 540, SET_BTN1_X = 660;
-static constexpr int SET_TIME_MINUS_X = 492, SET_TIME_PLUS_X = 700, SET_TIME_BTN_W = 72;
-static constexpr int SET_TIME_CX = 632;
-static constexpr int SET_BACK_X = 12, SET_BACK_Y = 6, SET_BACK_W = 96, SET_BACK_H = 40;
+static constexpr int SET_X = 12, SET_W = UI_W - 24, SET_H = 72, SET_GAP = 8, SET_Y0 = 62;
+static constexpr int SET_SL_X0 = 360, SET_SL_W = 364, SET_SL_H = 14;   // 滑块轨道
+static constexpr int SET_PCT_X = 778;                                  // 百分比右对齐位置
+static constexpr int SET_BTN_Y_OFF = 18, SET_BTN_H = 36;               // 开关按钮
+// 屏幕行: 方向 0°/180°
+static constexpr int SET_ROT0_X = 118, SET_ROT0_W = 64, SET_ROT1_X = 188, SET_ROT1_W = 78;
+// 语音行: 开启/关闭
+static constexpr int SET_VOICE_B0_X = 118, SET_VOICE_B1_X = 196, SET_VOICE_BW = 72;
+// 夜晚行: 开启/关闭 (较小) + 开始/结束时间
+static constexpr int SET_NIGHT_B0_X = 118, SET_NIGHT_B1_X = 186, SET_NIGHT_BW = 64;
+static constexpr int SET_NT_BTN_W = 44;
+static constexpr int SET_NT_START_MINUS_X = 268, SET_NT_START_CX = 360, SET_NT_START_PLUS_X = 408;
+static constexpr int SET_NT_TILDE_CX = 478;
+static constexpr int SET_NT_END_MINUS_X = 506, SET_NT_END_CX = 598, SET_NT_END_PLUS_X = 646;
+// 播报时间行: 时间片 + / - 按钮
+static constexpr int SET_CHIP_X0 = 126, SET_CHIP_W = 74, SET_CHIP_GAP = 5, SET_CHIP_H = 36;
+static constexpr int SET_VT_MINUS_X = 616, SET_VT_PLUS_X = 674, SET_VT_BTN_W = 48;
+static constexpr int SET_VTIME_MAX = 6;
+// 返回按钮在右上角
+static constexpr int SET_BACK_W = 96, SET_BACK_H = 40;
+static constexpr int SET_BACK_X = UI_W - 12 - SET_BACK_W, SET_BACK_Y = 6;
 
 static inline int uiSetRowY(int r) { return SET_Y0 + r * (SET_H + SET_GAP); }
+
+// 解析 "07:30,12:00" 时间列表 -> 分钟数组; 返回个数
+static int uiSetParseTimes(const String& s, uint16_t* out, int maxN) {
+  int cnt = 0;
+  String t = s;
+  while (t.length() && cnt < maxN) {
+    int comma = t.indexOf(',');
+    String one = (comma >= 0) ? t.substring(0, comma) : t;
+    t = (comma >= 0) ? t.substring(comma + 1) : String("");
+    one.trim();
+    if (!one.length()) continue;
+    int h = -1, m = -1;
+    if (sscanf(one.c_str(), "%d:%d", &h, &m) == 2 && h >= 0 && h < 24 && m >= 0 && m < 60)
+      out[cnt++] = (uint16_t)(h * 60 + m);
+  }
+  return cnt;
+}
+
+// 播报时间行当前选中的时间片序号 (点击时间片切换; 调整 ±30 分钟作用在选中项)
+static uint8_t gSetVTimeSel = 0;
 
 static void uiSetDrawBtn(int x, int y, int w, int h, const char* label, bool on, uint16_t onCol) {
   if (on) {
@@ -1962,72 +2009,103 @@ static void uiSetDrawSlider(int y, uint8_t val) {
   if (val > 100) val = 100;
   int cy = y + SET_H / 2;
   int ty = cy - SET_SL_H / 2;
-  canvas.fillRoundRect(SET_SL_X0, ty, SET_SL_W, SET_SL_H, 6, U_IN);
-  canvas.drawRoundRect(SET_SL_X0, ty, SET_SL_W, SET_SL_H, 6, U_LINE);
+  canvas.fillRoundRect(SET_SL_X0, ty, SET_SL_W, SET_SL_H, 7, U_IN);
+  canvas.drawRoundRect(SET_SL_X0, ty, SET_SL_W, SET_SL_H, 7, U_LINE);
   int fill = (int)((long)SET_SL_W * val / 100);
   if (fill > 0) {
-    if (fill >= SET_SL_H) canvas.fillRoundRect(SET_SL_X0, ty, fill, SET_SL_H, 6, U_ACC);
+    if (fill >= SET_SL_H) canvas.fillRoundRect(SET_SL_X0, ty, fill, SET_SL_H, 7, U_ACC);
     else                  canvas.fillRect(SET_SL_X0, ty, fill, SET_SL_H, U_ACC);
   }
   int tx = SET_SL_X0 + fill;
   if (tx < SET_SL_X0 + 9) tx = SET_SL_X0 + 9;
   if (tx > SET_SL_X0 + SET_SL_W - 9) tx = SET_SL_X0 + SET_SL_W - 9;
-  canvas.fillCircle(tx, cy, 10, U_WHITE);
-  canvas.fillCircle(tx, cy, 5, U_ACC);
+  canvas.fillCircle(tx, cy, 11, U_WHITE);
+  canvas.fillCircle(tx, cy, 6, U_ACC);
   char b[8];
   snprintf(b, sizeof(b), "%u%%", (unsigned)val);
-  uiText(UF20, U_TEXT, b, 776, cy, UA_RIGHT, UV_MID);
+  uiText(UF20, U_TEXT, b, SET_PCT_X, cy, UA_RIGHT, UV_MID);
 }
 
-static void uiSetDrawTime(int y, uint16_t mins) {
-  int by = y + 6, bh = 32;
-  canvas.fillRoundRect(SET_TIME_MINUS_X, by, SET_TIME_BTN_W, bh, 8, U_IN);
-  canvas.drawRoundRect(SET_TIME_MINUS_X, by, SET_TIME_BTN_W, bh, 8, U_LINE);
-  uiText(UF24, U_TEXT, "-", SET_TIME_MINUS_X + SET_TIME_BTN_W / 2, by + bh / 2, UA_CENTER, UV_MID);
+static void uiSetDrawStepBtn(int x, int y, int w, int h, const char* label) {
+  canvas.fillRoundRect(x, y, w, h, 8, U_IN);
+  canvas.drawRoundRect(x, y, w, h, 8, U_LINE);
+  uiText(UF24, U_TEXT, label, x + w / 2, y + h / 2, UA_CENTER, UV_MID);
+}
+
+// 时间调节控件: [-] HH:MM [+]
+static void uiSetDrawTimeCtl(int y, uint16_t mins, int minusX, int cx, int plusX, int btnW) {
+  int by = y + SET_BTN_Y_OFF;
+  uiSetDrawStepBtn(minusX, by, btnW, SET_BTN_H, "-");
   char b[8];
   snprintf(b, sizeof(b), "%02u:%02u", (unsigned)((mins / 60) % 24), (unsigned)(mins % 60));
-  uiText(UF24, U_TEXT, b, SET_TIME_CX, y + SET_H / 2, UA_CENTER, UV_MID);
-  canvas.fillRoundRect(SET_TIME_PLUS_X, by, SET_TIME_BTN_W, bh, 8, U_IN);
-  canvas.drawRoundRect(SET_TIME_PLUS_X, by, SET_TIME_BTN_W, bh, 8, U_LINE);
-  uiText(UF24, U_TEXT, "+", SET_TIME_PLUS_X + SET_TIME_BTN_W / 2, by + bh / 2, UA_CENTER, UV_MID);
+  uiText(UF24, U_TEXT, b, cx, y + SET_H / 2, UA_CENTER, UV_MID);
+  uiSetDrawStepBtn(plusX, by, btnW, SET_BTN_H, "+");
 }
 
 static void uiDrawSettingsRow(int r) {
   if (r < 0 || r >= SET_ROW_COUNT) return;
   int y = uiSetRowY(r);
   int cy = y + SET_H / 2;
-  canvas.fillRoundRect(SET_X, y, SET_W, SET_H, 10, U_CARD);
-  canvas.drawRoundRect(SET_X, y, SET_W, SET_H, 10, U_LINE);
-  const char* label = "";
+  int by = y + SET_BTN_Y_OFF;
+  canvas.fillRoundRect(SET_X, y, SET_W, SET_H, 12, U_CARD);
+  canvas.drawRoundRect(SET_X, y, SET_W, SET_H, 12, U_LINE);
   switch (r) {
-    case SET_ROW_ROT:    label = TXT_SET_ROT;     break;
-    case SET_ROW_VOICE:  label = TXT_SET_VOICE;   break;
-    case SET_ROW_VOL:    label = TXT_SET_VOL;     break;
-    case SET_ROW_BRIGHT: label = TXT_SET_BRIGHT;  break;
-    case SET_ROW_NIGHT:  label = TXT_SET_NIGHT;   break;
-    case SET_ROW_NFROM:  label = TXT_SET_NFROM;   break;
-    case SET_ROW_NTO:    label = TXT_SET_NTO;     break;
-    case SET_ROW_NBRIGHT:label = TXT_SET_NBRIGHT; break;
-  }
-  uiText(UF20, U_TEXT, label, 28, cy, UA_LEFT, UV_MID);
-  switch (r) {
-    case SET_ROW_ROT:
-      uiSetDrawBtn(SET_BTN0_X, y + SET_BTN_Y_OFF, SET_BTN_W, SET_BTN_H, TXT_SET_DEG0,   !cfg.rot180, U_ACC);
-      uiSetDrawBtn(SET_BTN1_X, y + SET_BTN_Y_OFF, SET_BTN_W, SET_BTN_H, TXT_SET_DEG180,  cfg.rot180, U_ACC);
+    case SET_ROW_SCREEN:
+      // 一行: 屏幕方向 [0°][180°] + 亮度 滑块
+      uiText(UF20, U_TEXT, TXT_SET_ROT, 28, cy, UA_LEFT, UV_MID);
+      uiSetDrawBtn(SET_ROT0_X, by, SET_ROT0_W, SET_BTN_H, TXT_SET_DEG0,   !cfg.rot180, U_ACC);
+      uiSetDrawBtn(SET_ROT1_X, by, SET_ROT1_W, SET_BTN_H, TXT_SET_DEG180,  cfg.rot180, U_ACC);
+      uiText(UF16, U_MUT, TXT_SET_BRIGHT_S, 286, cy, UA_LEFT, UV_MID);
+      uiSetDrawSlider(y, cfg.bright);
       break;
     case SET_ROW_VOICE:
-      uiSetDrawBtn(SET_BTN0_X, y + SET_BTN_Y_OFF, SET_BTN_W, SET_BTN_H, TXT_SET_ON,  cfg.voiceOn,  U_OK);
-      uiSetDrawBtn(SET_BTN1_X, y + SET_BTN_Y_OFF, SET_BTN_W, SET_BTN_H, TXT_SET_OFF, !cfg.voiceOn, U_WARN);
+      // 一行: 语音开关 [开启][关闭] + 音量 滑块
+      uiText(UF20, U_TEXT, TXT_SET_VOICE, 28, cy, UA_LEFT, UV_MID);
+      uiSetDrawBtn(SET_VOICE_B0_X, by, SET_VOICE_BW, SET_BTN_H, TXT_SET_ON,  cfg.voiceOn,  U_OK);
+      uiSetDrawBtn(SET_VOICE_B1_X, by, SET_VOICE_BW, SET_BTN_H, TXT_SET_OFF, !cfg.voiceOn, U_WARN);
+      uiText(UF16, U_MUT, TXT_SET_VOL_S, 286, cy, UA_LEFT, UV_MID);
+      uiSetDrawSlider(y, cfg.voiceVol);
       break;
+    case SET_ROW_VTIME: {
+      uiText(UF20, U_TEXT, TXT_SET_VTIME, 28, cy, UA_LEFT, UV_MID);
+      uint16_t arr[SET_VTIME_MAX];
+      int cnt = uiSetParseTimes(cfg.voiceTimes, arr, SET_VTIME_MAX);
+      int chipY = y + (SET_H - SET_CHIP_H) / 2;
+      if (cnt <= 0) {
+        uiText(UF16, U_MUT, TXT_SET_VNONE, SET_CHIP_X0, cy, UA_LEFT, UV_MID);
+      } else {
+        if (gSetVTimeSel >= cnt) gSetVTimeSel = 0;
+        for (int i = 0; i < cnt; ++i) {
+          int cx = SET_CHIP_X0 + i * (SET_CHIP_W + SET_CHIP_GAP);
+          char tb[8];
+          snprintf(tb, sizeof(tb), "%02u:%02u", (unsigned)(arr[i] / 60), (unsigned)(arr[i] % 60));
+          if (i == gSetVTimeSel) {
+            canvas.fillRoundRect(cx, chipY, SET_CHIP_W, SET_CHIP_H, 8, U_ACC);
+            uiText(UF16, U_BG, tb, cx + SET_CHIP_W / 2, chipY + SET_CHIP_H / 2, UA_CENTER, UV_MID);
+          } else {
+            canvas.fillRoundRect(cx, chipY, SET_CHIP_W, SET_CHIP_H, 8, U_IN);
+            canvas.drawRoundRect(cx, chipY, SET_CHIP_W, SET_CHIP_H, 8, U_LINE);
+            uiText(UF16, U_TEXT, tb, cx + SET_CHIP_W / 2, chipY + SET_CHIP_H / 2, UA_CENTER, UV_MID);
+          }
+        }
+      }
+      uiSetDrawStepBtn(SET_VT_MINUS_X, chipY, SET_VT_BTN_W, SET_CHIP_H, "-");
+      uiSetDrawStepBtn(SET_VT_PLUS_X,  chipY, SET_VT_BTN_W, SET_CHIP_H, "+");
+      break;
+    }
     case SET_ROW_NIGHT:
-      uiSetDrawBtn(SET_BTN0_X, y + SET_BTN_Y_OFF, SET_BTN_W, SET_BTN_H, TXT_SET_ON,  cfg.nightOn,  U_OK);
-      uiSetDrawBtn(SET_BTN1_X, y + SET_BTN_Y_OFF, SET_BTN_W, SET_BTN_H, TXT_SET_OFF, !cfg.nightOn, U_WARN);
+      // 一行: 夜晚降亮 [开启][关闭] + 开始 - HH:MM + ~ 结束 - HH:MM +
+      uiText(UF20, U_TEXT, TXT_SET_NIGHT, 28, cy, UA_LEFT, UV_MID);
+      uiSetDrawBtn(SET_NIGHT_B0_X, by, SET_NIGHT_BW, SET_BTN_H, TXT_SET_ON,  cfg.nightOn,  U_OK);
+      uiSetDrawBtn(SET_NIGHT_B1_X, by, SET_NIGHT_BW, SET_BTN_H, TXT_SET_OFF, !cfg.nightOn, U_WARN);
+      uiSetDrawTimeCtl(y, cfg.nightFrom, SET_NT_START_MINUS_X, SET_NT_START_CX, SET_NT_START_PLUS_X, SET_NT_BTN_W);
+      uiText(UF20, U_MUT, "~", SET_NT_TILDE_CX, cy, UA_CENTER, UV_MID);
+      uiSetDrawTimeCtl(y, cfg.nightTo,   SET_NT_END_MINUS_X,   SET_NT_END_CX,   SET_NT_END_PLUS_X,   SET_NT_BTN_W);
       break;
-    case SET_ROW_VOL:     uiSetDrawSlider(y, cfg.voiceVol);     break;
-    case SET_ROW_BRIGHT:  uiSetDrawSlider(y, cfg.bright);       break;
-    case SET_ROW_NBRIGHT: uiSetDrawSlider(y, cfg.nightBright);  break;
-    case SET_ROW_NFROM:   uiSetDrawTime(y, cfg.nightFrom);      break;
-    case SET_ROW_NTO:     uiSetDrawTime(y, cfg.nightTo);        break;
+    case SET_ROW_NBRIGHT:
+      uiText(UF20, U_TEXT, TXT_SET_NBRIGHT, 28, cy, UA_LEFT, UV_MID);
+      uiSetDrawSlider(y, cfg.nightBright);
+      break;
   }
 }
 
@@ -2035,11 +2113,11 @@ static void uiDrawSettingsScreen() {
   if (!gUiReady) return;
   gUiScreen = UI_SCR_SETTINGS;
   uiFillScreen(U_BG);
-  // 顶栏: 左侧返回按钮 + 居中标题
+  // 顶栏: 居中标题 + 右上角返回按钮
+  uiText(UF24, U_TEXT, TXT_SET_TITLE, UI_W / 2, 26, UA_CENTER, UV_MID);
   canvas.fillRoundRect(SET_BACK_X, SET_BACK_Y, SET_BACK_W, SET_BACK_H, 10, U_CARD);
   canvas.drawRoundRect(SET_BACK_X, SET_BACK_Y, SET_BACK_W, SET_BACK_H, 10, U_LINE);
   uiText(UF20, U_TEXT, TXT_SET_BACK, SET_BACK_X + SET_BACK_W / 2, SET_BACK_Y + SET_BACK_H / 2, UA_CENTER, UV_MID);
-  uiText(UF24, U_TEXT, TXT_SET_TITLE, UI_W / 2, 26, UA_CENTER, UV_MID);
   canvas.fillRect(0, 52, UI_W, 1, U_LINE);
   for (int r = 0; r < SET_ROW_COUNT; ++r) uiDrawSettingsRow(r);
   flushCanvas();
@@ -2054,17 +2132,17 @@ static int uiSetRowAtY(int y) {
   return r;
 }
 static bool uiSetBackHit(int x, int y) {
-  return x >= SET_BACK_X - 6 && x <= SET_BACK_X + SET_BACK_W + 6 &&
-         y >= SET_BACK_Y - 4 && y <= SET_BACK_Y + SET_BACK_H + 4;
+  return x >= SET_BACK_X - 8 && x <= SET_BACK_X + SET_BACK_W + 8 &&
+         y >= SET_BACK_Y - 6 && y <= SET_BACK_Y + SET_BACK_H + 10;
 }
 static bool uiSetSliderRow(int r) {
-  return r == SET_ROW_VOL || r == SET_ROW_BRIGHT || r == SET_ROW_NBRIGHT;
+  return r == SET_ROW_SCREEN || r == SET_ROW_VOICE || r == SET_ROW_NBRIGHT;
 }
-// 命中滑块行 (轨道左右各扩 14px, 整行高度都可按下拖动) -> *rowOut 返回行号
+// 命中滑块行 (轨道左右各扩 16px, 整行高度都可按下拖动) -> *rowOut 返回行号
 static bool uiSetSliderHit(int x, int y, int* rowOut) {
   int r = uiSetRowAtY(y);
   if (r < 0 || !uiSetSliderRow(r)) return false;
-  if (x < SET_SL_X0 - 14 || x > SET_SL_X0 + SET_SL_W + 14) return false;
+  if (x < SET_SL_X0 - 16 || x > SET_SL_X0 + SET_SL_W + 16) return false;
   *rowOut = r;
   return true;
 }
@@ -2075,23 +2153,54 @@ static uint8_t uiSetSliderPct(int x) {
   return (uint8_t)p;
 }
 // 命中开关行按钮: 返回行号, *which = 0(左按钮) / 1(右按钮); 未命中返回 -1
+// 屏幕行: 左=0° 右=180°; 语音行: 左=开启 右=关闭; 夜晚行: 左=开启 右=关闭
 static int uiSetToggleHit(int x, int y, int* which) {
   int r = uiSetRowAtY(y);
-  if (r != SET_ROW_ROT && r != SET_ROW_VOICE && r != SET_ROW_NIGHT) return -1;
-  int ry = uiSetRowY(r);
-  if (y < ry + 2 || y > ry + SET_H - 2) return -1;
-  if (x >= SET_BTN0_X - 4 && x < SET_BTN0_X + SET_BTN_W + 4) { *which = 0; return r; }
-  if (x >= SET_BTN1_X - 4 && x <= SET_BTN1_X + SET_BTN_W + 8) { *which = 1; return r; }
+  if (r != SET_ROW_SCREEN && r != SET_ROW_VOICE && r != SET_ROW_NIGHT) return -1;
+  int by = uiSetRowY(r) + SET_BTN_Y_OFF;
+  if (y < by - 8 || y > by + SET_BTN_H + 8) return -1;
+  int ax, aw, bx, bw;
+  if (r == SET_ROW_SCREEN) { ax = SET_ROT0_X; aw = SET_ROT0_W; bx = SET_ROT1_X; bw = SET_ROT1_W; }
+  else if (r == SET_ROW_VOICE) { ax = SET_VOICE_B0_X; aw = SET_VOICE_BW; bx = SET_VOICE_B1_X; bw = SET_VOICE_BW; }
+  else { ax = SET_NIGHT_B0_X; aw = SET_NIGHT_BW; bx = SET_NIGHT_B1_X; bw = SET_NIGHT_BW; }
+  if (x >= ax - 3 && x <= ax + aw + 3) { *which = 0; return r; }
+  if (x >= bx - 3 && x <= bx + bw + 3) { *which = 1; return r; }
   return -1;
 }
-// 命中夜晚时间 +/- 按钮: 返回行号, *delta = -30 / +30 分钟; 未命中返回 -1
-static int uiSetTimeBtnHit(int x, int y, int* delta) {
+// 夜晚行时间按钮: *which 0=开始- 1=开始+ 2=结束- 3=结束+; 命中返回 SET_ROW_NIGHT, 否则 -1
+static int uiSetNightTimeHit(int x, int y, int* which) {
   int r = uiSetRowAtY(y);
-  if (r != SET_ROW_NFROM && r != SET_ROW_NTO) return -1;
+  if (r != SET_ROW_NIGHT) return -1;
   int ry = uiSetRowY(r);
-  if (y < ry + 2 || y > ry + SET_H - 2) return -1;
-  if (x >= SET_TIME_MINUS_X - 8 && x <= SET_TIME_MINUS_X + SET_TIME_BTN_W + 8) { *delta = -30; return r; }
-  if (x >= SET_TIME_PLUS_X - 8  && x <= SET_TIME_PLUS_X + SET_TIME_BTN_W + 8)  { *delta =  30; return r; }
+  if (y < ry + 6 || y > ry + SET_H - 6) return -1;
+  const int bx[4] = { SET_NT_START_MINUS_X, SET_NT_START_PLUS_X, SET_NT_END_MINUS_X, SET_NT_END_PLUS_X };
+  for (int i = 0; i < 4; ++i) {
+    if (x >= bx[i] - 4 && x <= bx[i] + SET_NT_BTN_W + 4) { *which = i; return r; }
+  }
+  return -1;
+}
+// 播报时间行: 点击某个时间片 -> 返回序号; 未命中返回 -1
+static int uiSetVTimeChipHit(int x, int y) {
+  int r = uiSetRowAtY(y);
+  if (r != SET_ROW_VTIME) return -1;
+  int ry = uiSetRowY(r);
+  if (y < ry + 10 || y > ry + SET_H - 10) return -1;
+  uint16_t arr[SET_VTIME_MAX];
+  int cnt = uiSetParseTimes(cfg.voiceTimes, arr, SET_VTIME_MAX);
+  for (int i = 0; i < cnt; ++i) {
+    int cx = SET_CHIP_X0 + i * (SET_CHIP_W + SET_CHIP_GAP);
+    if (x >= cx - 2 && x <= cx + SET_CHIP_W + 2) return i;
+  }
+  return -1;
+}
+// 播报时间行: 命中 - / + 按钮 -> *which 0=减 1=加; 命中返回 SET_ROW_VTIME
+static int uiSetVTimeBtnHit(int x, int y, int* which) {
+  int r = uiSetRowAtY(y);
+  if (r != SET_ROW_VTIME) return -1;
+  int ry = uiSetRowY(r);
+  if (y < ry + 10 || y > ry + SET_H - 10) return -1;
+  if (x >= SET_VT_MINUS_X - 4 && x <= SET_VT_MINUS_X + SET_VT_BTN_W + 4) { *which = 0; return r; }
+  if (x >= SET_VT_PLUS_X  - 4 && x <= SET_VT_PLUS_X  + SET_VT_BTN_W + 4) { *which = 1; return r; }
   return -1;
 }
 
