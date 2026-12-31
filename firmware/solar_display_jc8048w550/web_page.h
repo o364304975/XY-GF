@@ -364,6 +364,10 @@ button.ghost.danger{border-color:#7f1d1d;color:#f87171}
         <div><label for="nightTo">夜晚结束</label><input id="nightTo" type="time" value="06:00"></div>
       </div>
       <div class="hint">「屏幕亮度」为白天亮度，「夜间亮度」在开启夜晚定时后生效（跨零点也可以，如 22:00 ~ 06:00）。两个亮度都是 0~100 进度条：拖动时屏幕亮度实时变化并自动保存，不需要点保存按钮。</div>
+      <div class="swrow">
+        <div class="swl"><b>屏幕旋转 180°</b><span>开启后整屏画面上下左右翻转（触摸坐标同步翻转），适合屏幕倒装/换个方向安装；点击即时生效并自动保存</span></div>
+        <div class="swb"><button class="ghost" id="btnRot180" type="button">已关闭</button></div>
+      </div>
     </div>
     <div class="card cfg">
       <h2>语音播报</h2>
@@ -485,7 +489,7 @@ button.ghost.danger{border-color:#7f1d1d;color:#f87171}
 var $=function(s){return document.querySelector(s)};
 var cfgLoaded=false, mode='setup', wifiList=[];
 var PAGES=['dash','data','wifi','api','weather','display','devices','sys'];
-var stNight=false, stVoiceOn=true, stWxBusy=false;
+var stNight=false, stVoiceOn=true, stRot180=false, stWxBusy=false;
 
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 function trim(s){return String(s||'').replace(/^\s+|\s+$/g,'')}
@@ -857,6 +861,7 @@ function loadStatus(){
       $('#voiceTimes').value=s.voicet||'';
       stNight=!!s.nighton;
       stVoiceOn=(s.voiceon!==false);
+      stRot180=!!s.rot180;
       syncToggleBtns();
       fillRows(devs);
       /* 默认界面 / 超时返回 */
@@ -1023,6 +1028,8 @@ function syncToggleBtns(){
   if(bn){bn.textContent=stNight?'已开启':'已关闭';bn.className='ghost'+(stNight?' on':'');}
   if($('#nightRow'))$('#nightRow').style.opacity=stNight?'1':'0.55';
   if(bo){bo.textContent=stVoiceOn?'已开启':'已关闭';bo.className='ghost'+(stVoiceOn?' on':'');}
+  var br=$('#btnRot180');
+  if(br){br.textContent=stRot180?'已开启':'已关闭';br.className='ghost'+(stRot180?' on':'');}
 }
 function syncRangeLabels(){
   if($('#bright'))$('#brightVal').textContent=clampPct($('#bright').value,100)+'%';
@@ -1058,6 +1065,16 @@ $('#voiceVol').oninput=function(){
 };
 $('#btnNight').onclick=function(){stNight=!stNight;syncToggleBtns()};
 $('#btnVoiceOn').onclick=function(){stVoiceOn=!stVoiceOn;syncToggleBtns()};
+$('#btnRot180').onclick=function(){
+  var b=$('#btnRot180'); if(b.disabled)return;
+  var nv=!stRot180; b.disabled=true;
+  post('/api/rotate',{rot180:nv}).then(function(j){
+    b.disabled=false;
+    if(!j||j.ok===false){say('msgDisp','旋转设置失败：'+(j&&j.error||'未知错误'),'err');return}
+    stRot180=!!j.rot180; syncToggleBtns();
+    say('msgDisp',stRot180?'屏幕旋转 180° 已开启':'屏幕旋转已恢复为正常方向','ok');
+  }).catch(function(e){b.disabled=false;say('msgDisp','旋转设置失败：'+e,'err')});
+};
 
 /* ---- 天气: 城市名搜索 -> 人工点选候选城市 ---- */
 var WX_CANDS=[], wxSelId='', wxSelAdm='', wxSelLon='', wxSelLat='';

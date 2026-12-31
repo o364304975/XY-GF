@@ -182,6 +182,8 @@ static lgfx::LGFX_Sprite      canvas;
 static uint16_t*              gPanelFb = nullptr;    // RGB 面板自带帧缓冲 (PSRAM)
 static uint16_t*              gFlushBuf = nullptr;    // 刷屏中转缓冲 (PSRAM): 交换画布字节序后交给 RGB 面板
 static uint32_t               gDbgDrawUs = 0, gDbgFlushUs = 0, gDbgSwapUs = 0, gDbgPushUs = 0;   // 渲染耗时诊断 (us)
+static bool                   gRot180 = false;      // 屏幕内容旋转 180° (网页「显示语音」开关)
+static volatile bool          gRotDirty = false;    // 旋转设置变更, 等待 loop 任务重绘/重刷
 
 static bool initRgbPanel() {
   esp_lcd_rgb_panel_config_t c = {};
@@ -257,9 +259,18 @@ static void flushCanvas() {
     // 绝不能直接改面板帧缓冲: CPU 与面板扫描同时访问同一块内存会撕裂/滚动/闪跳。
     uint32_t* d32 = (uint32_t*)gFlushBuf;
     const uint32_t* s32 = (const uint32_t*)src;
-    for (int i = 0; i < 800 * 480 / 2; ++i) {
-      uint32_t v = s32[i];
-      d32[i] = ((v & 0x00FF00FFUL) << 8) | ((v & 0xFF00FF00UL) >> 8);
+    if (gRot180) {
+      // 旋转 180°: 像素逆序拷贝 (同时交换高低字节), 整屏上下左右翻转
+      const int n32 = 800 * 480 / 2;
+      for (int i = 0; i < n32; ++i) {
+        uint32_t v = s32[n32 - 1 - i];
+        d32[i] = ((v & 0x00FF00FFUL) << 8) | ((v & 0xFF00FF00UL) >> 8);
+      }
+    } else {
+      for (int i = 0; i < 800 * 480 / 2; ++i) {
+        uint32_t v = s32[i];
+        d32[i] = ((v & 0x00FF00FFUL) << 8) | ((v & 0xFF00FF00UL) >> 8);
+      }
     }
     uint32_t t1 = micros();
     esp_lcd_panel_draw_bitmap(gPanel, 0, 0, 800, 480, gFlushBuf);
@@ -302,6 +313,7 @@ struct Config {
   uint16_t nightFrom   = 22 * 60;   // 夜晚开始 (分钟, 0..1439)
   uint16_t nightTo     = 6 * 60;    // 夜晚结束
   uint8_t  nightBright = 25;        // 夜间亮度 0~100 (%)
+  bool     rot180      = false;     // 屏幕内容旋转 180° (倒装/旋转安装)
   // ---- 语音 ----
   bool     voiceOn     = true;      // 定时播报总开关
   uint8_t  voiceVol    = 80;        // 播报音量 0~100 (%)
@@ -447,6 +459,7 @@ static void loadConfig() {
   cfg.nightFrom   = prefs.getUShort("ngfrom", 22 * 60);
   cfg.nightTo     = prefs.getUShort("ngto", 6 * 60);
   cfg.nightBright = prefs.getUChar("ngbr", 25);
+  cfg.rot180      = prefs.getBool("rot180", false);
   cfg.voiceOn     = prefs.getBool("voiceon", true);
   cfg.voiceVol    = prefs.getUChar("vvol", 80);
   cfg.voiceTimes  = prefs.getString("vtm", "07:30,12:00,18:30");
@@ -511,6 +524,7 @@ static void saveConfig() {
   prefs.putUShort("ngfrom", cfg.nightFrom);
   prefs.putUShort("ngto", cfg.nightTo);
   prefs.putUChar("ngbr", cfg.nightBright);
+  prefs.putBool("rot180", cfg.rot180);
   prefs.putBool("voiceon", cfg.voiceOn);
   prefs.putUChar("vvol", cfg.voiceVol);
   prefs.putString("vtm", cfg.voiceTimes);
@@ -1363,7 +1377,7 @@ static const char* rstReasonStr(int r) {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.18";
+static const char FW_VERSION[] = "V0.0.19";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -1948,6 +1962,8 @@ static void touchPoll() {
       y = (uint16_t)p[3] | ((uint16_t)p[4] << 8);
       if (x >= UI_W) x = UI_W - 1;
       if (y >= UI_H) y = UI_H - 1;
+      // 屏幕内容旋转 180° 时, 触摸坐标同步翻转回逻辑坐标
+      if (gRot180) { x = (uint16_t)(UI_W - 1 - x); y = (uint16_t)(UI_H - 1 - y); }
     } else {
       n = 0;
     }
@@ -2114,6 +2130,7 @@ static void handleStatus() {
   doc["nightfrom"]   = minToHM(cfg.nightFrom);
   doc["nightto"]     = minToHM(cfg.nightTo);
   doc["nightbright"] = cfg.nightBright;
+  doc["rot180"]      = cfg.rot180;
   doc["voiceon"]     = cfg.voiceOn;
   doc["voicevol"]    = cfg.voiceVol;
   doc["voicet"]      = cfg.voiceTimes;
@@ -2440,6 +2457,23 @@ static void handleBrightCfg() {
   r["bright"] = cfg.bright;
   r["night_bright"] = cfg.nightBright;
   r["curbright"] = gLightCur;
+  sendJson(200, r);
+}
+
+// 屏幕旋转 180° 开关 (即时生效并自动保存): POST /api/rotate  {rot180:true/false}
+static void handleRotateCfg() {
+  JsonDocument doc;
+  if (deserializeJson(doc, server.arg("plain"))) { sendResult(400, false, "请求格式错误"); return; }
+  if (doc["rot180"].isNull()) { sendResult(400, false, "缺少 rot180 参数"); return; }
+  bool on = doc["rot180"] | false;
+  cfg.rot180 = on;
+  gRot180 = on;
+  saveConfig();
+  gRotDirty = true;                   // 由 loop 任务重绘并重新刷屏 (避免跨任务同时操作画布)
+  Serial.printf("[ROT] rot180=%d\n", on ? 1 : 0);
+  JsonDocument r;
+  r["ok"] = true;
+  r["rot180"] = on;
   sendJson(200, r);
 }
 
@@ -3157,6 +3191,7 @@ static void handleSysInfo() {
   doc["chg_last_s"]= gChgChgMs ? (int)((millis() - gChgChgMs) / 1000) : -1;
   doc["rst_reason"]= rstReasonStr(gRstReason);
   doc["boot_cnt"]  = gBootCnt;
+  doc["rot180"]    = gRot180 ? 1 : 0;
   const esp_partition_t* rp = esp_ota_get_running_partition();
   if (rp) { doc["part"] = rp->label; doc["part_size"] = rp->size; doc["part_addr"] = (uint32_t)rp->address; }
   const esp_partition_t* np = esp_ota_get_next_update_partition(nullptr);
@@ -3286,6 +3321,7 @@ static void setupWebRoutes() {
   server.on("/api/weather", HTTP_POST, handleWeatherCfg);
   server.on("/api/wx_search", HTTP_GET, handleWxSearch);
   server.on("/api/bright",  HTTP_POST, handleBrightCfg);
+  server.on("/api/rotate",  HTTP_POST, handleRotateCfg);
   server.on("/api/display", HTTP_POST, handleDisplayCfg);
   server.on("/api/voice/test", HTTP_POST, handleVoiceTest);
   server.on("/api/devices", HTTP_POST, handleDevices);
@@ -3467,6 +3503,7 @@ void setup() {
   gOtaMux   = xSemaphoreCreateMutex();
   gLoopTask = xTaskGetCurrentTaskHandle();
   loadConfig();
+  gRot180 = cfg.rot180;                   // 恢复上次保存的屏幕旋转设置
   // 复位诊断: 读本次复位原因并累计启动次数 (NVS)
   gRstReason = (int)esp_reset_reason();
   {
@@ -3576,6 +3613,13 @@ void loop() {
   if (now - lastLightMs >= 1000) {
     lastLightMs = now;
     lightService(false);
+  }
+
+  // 网页切换「屏幕旋转 180°」: 重绘当前画面 (或直接把现有画布翻转刷出)
+  if (gRotDirty) {
+    gRotDirty = false;
+    if (gUiScreen == UI_SCR_DASH && !gOtaUiActive) uiRender();
+    else flushCanvas();
   }
 
   // 设备自身锂电池采样 (每 5 秒): 电量/充电状态变化时重绘看板 (底部右侧电量)
