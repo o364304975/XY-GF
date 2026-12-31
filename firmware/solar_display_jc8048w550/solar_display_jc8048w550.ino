@@ -410,6 +410,7 @@ static uint32_t   gLastPollMs  = 0;          // 上次设备轮询开始的 mill
 static uint32_t   gApiNextMs   = 0;          // 下一次允许向开放 API 发请求的 millis (全局限频, 仅网络任务访问)
 static constexpr uint32_t WX_PERIOD_MS = 10UL * 60UL * 1000UL;   // 天气 10 分钟刷新一次
 static bool       gVoiceTestPending = false; // 网页点「试听」后立即播报
+static bool       gVoiceTonePending = false; // V0.0.28: 网页/接口请求 1kHz 测试音 (排查功放硬件用)
 static RunMode    gMode        = MODE_STA;
 static bool       gServerOn    = false;
 static bool       gOnline      = false;
@@ -1394,7 +1395,7 @@ static const char* rstReasonStr(int r) {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.27";
+static const char FW_VERSION[] = "V0.0.28";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -1541,6 +1542,15 @@ static void ampEnable(bool on) {
   gAmpOn = on;
   Serial.printf("[VOICE] amp %s (IO%d=%d)\n", on ? "ON" : "OFF", AMP_EN, on ? 1 : 0);
 }
+// V0.0.28: 读回 IO13 焊盘实际电平 (输出高时若被短路到 GND/被别的电路拉低, 这里会读到 0)
+static int ampRead() {
+  pinMode(AMP_EN, INPUT_PULLUP);
+  delayMicroseconds(5);
+  int v = digitalRead(AMP_EN) ? 1 : 0;
+  pinMode(AMP_EN, OUTPUT);
+  digitalWrite(AMP_EN, gAmpOn ? HIGH : LOW);
+  return v;
+}
 
 static bool voiceI2sInit() {
   if (gVoiceI2S) return true;
@@ -1665,13 +1675,36 @@ static void voiceAmpPrime() {
   Serial.println("[VOICE] amp prime done, idle clock kept running (zero data)");
 }
 
+// V0.0.28: 播放 1kHz 测试音 (排查功放/喇叭/飞线硬件链路), 音量跟随播报音量
+static void voicePlayTone(int hz, int ms) {
+  if (!voiceI2sStart()) return;
+  int16_t buf[160];
+  float ph = 0.0f;
+  const float step = 6.2831853f * (float)hz / (float)VOICE_SAMPLE_RATE;
+  uint8_t vol = cfg.voiceVol;
+  if (vol > 100) vol = 100;
+  voiceWriteSilence(480);
+  int blocks = ms / 10;
+  for (int b = 0; b < blocks; ++b) {
+    for (int i = 0; i < 160; ++i) {
+      buf[i] = (int16_t)(sinf(ph) * 9000.0f * (float)vol / 100.0f);
+      ph += step;
+      if (ph > 6.2831853f) ph -= 6.2831853f;
+    }
+    size_t wr = 0;
+    i2s_channel_write(gVoiceI2S, buf, sizeof(buf), &wr, portMAX_DELAY);
+  }
+  voiceWriteSilence(6 * 480 + 960);
+}
+
 // 独立语音播报任务 (Core 0): 与主循环的页面重绘/网页请求/网络任务完全解耦, 不会中途断音
 static void voiceTask(void*) {
   VoiceJob job;
   voiceAmpPrime();              // 先让功放进入正常静态 (喇叭两端 0V 差分), 再等播报任务
   for (;;) {
     if (xQueueReceive(gVoiceQueue, &job, portMAX_DELAY) != pdTRUE) continue;
-    voicePlaySeq(job.seq, job.n);
+    if (job.n == 0xFE) voicePlayTone(1000, 2000);   // V0.0.28: 测试音 1kHz 2 秒
+    else               voicePlaySeq(job.seq, job.n);
     gVoicePlaying = false;
   }
 }
@@ -2790,6 +2823,28 @@ static void handleVoiceTest() {
   sendResult(200, true, "");
 }
 
+// V0.0.28 调试接口: /api/amp?on=0|1 (手动开关功放使能脚 IO13) 、tone=1 (播放 1kHz 测试音 2 秒)
+// 返回 on=软件状态, rd=IO13 焊盘实际读回电平 (0/1), 用于判断引脚是否被拉死/短路
+static void handleAmp() {
+  if (server.hasArg("on")) {
+    String v = server.arg("on");
+    ampEnable(v == "1" || v == "true" || v == "on");
+  }
+  bool tone = false;
+  if (server.hasArg("tone") && server.arg("tone") != "0") {
+    if (gVoicePlaying) { sendResult(409, false, "正在播报中, 请稍候"); return; }
+    gVoiceTonePending = true;
+    tone = true;
+  }
+  JsonDocument doc;
+  doc["ok"] = true;
+  doc["io"] = AMP_EN;
+  doc["on"] = gAmpOn ? 1 : 0;
+  doc["rd"] = ampRead();
+  doc["tone"] = tone ? 1 : 0;
+  sendJson(200, doc);
+}
+
 static void handleDevices() {
   JsonDocument doc;
   if (deserializeJson(doc, server.arg("plain"))) { sendResult(400, false, "请求格式错误"); return; }
@@ -3466,6 +3521,7 @@ static void handleSysInfo() {
   doc["page"] = gUiPage;
   doc["ui_scr"] = (int)gUiScreen;    // 0=无 1=配网 2=连接 3=IP引导 4=看板 5=设置
   doc["amp_en"] = gAmpOn ? 1 : 0;    // 0=功放关断 (未开机/启动前), 1=已使能
+  doc["amp_rd"] = ampRead();         // V0.0.28: IO13 焊盘实际电平读回
   doc["brief"] = (WiFi.status() == WL_CONNECTED) ? (WiFi.localIP().toString() + " (" + WiFi.RSSI() + "dBm)") : String("");
   sendJson(200, doc);
 }
@@ -3584,6 +3640,8 @@ static void setupWebRoutes() {
   server.on("/api/rotate",  HTTP_POST, handleRotateCfg);
   server.on("/api/display", HTTP_POST, handleDisplayCfg);
   server.on("/api/voice/test", HTTP_POST, handleVoiceTest);
+  server.on("/api/amp", HTTP_GET, handleAmp);              // V0.0.28 调试: 功放开关 / 读回 / 测试音
+  server.on("/api/amp", HTTP_POST, handleAmp);
   server.on("/api/devices", HTTP_POST, handleDevices);
   server.on("/api/probe",  HTTP_POST, handleProbe);
   server.on("/api/reboot", HTTP_POST, handleReboot);
@@ -3908,6 +3966,13 @@ void loop() {
     if (gVoiceTestPending) {
       gVoiceTestPending = false;
       speakWeather();
+    } else if (gVoiceTonePending) {
+      gVoiceTonePending = false;
+      if (gVoiceQueue && gVoiceReady && !gVoicePlaying) {
+        VoiceJob job; job.n = 0xFE; job.seq[0] = 0;
+        gVoicePlaying = true;
+        if (xQueueSend(gVoiceQueue, &job, 0) != pdTRUE) gVoicePlaying = false;
+      }
     } else {
       voiceCheckSchedule();
     }
