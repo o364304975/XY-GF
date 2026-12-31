@@ -180,7 +180,7 @@ static esp_lcd_panel_handle_t gPanel  = nullptr;
 static bool                   gUiReady = false;
 static lgfx::LGFX_Sprite      canvas;
 static uint16_t*              gPanelFb = nullptr;    // RGB 面板自带帧缓冲 (PSRAM)
-static uint16_t*              gFlushBuf = nullptr;    // 刷屏中转缓冲 (PSRAM): 交换画布字节序后交给 RGB 面板
+static uint16_t*              gFlushBuf = nullptr;    // (已废弃) 旧版整屏字节交换中转缓冲; 现在画布原生小端直推面板
 static uint32_t               gDbgDrawUs = 0, gDbgFlushUs = 0, gDbgSwapUs = 0, gDbgPushUs = 0;   // 渲染耗时诊断 (us)
 static bool                   gRot180 = false;      // 屏幕内容旋转 180° (网页「显示语音」开关): 绘制时由画布 setRotation(2) + ui_text 坐标翻转实现
 static volatile bool          gRotDirty = false;    // 旋转设置变更, 等待 loop 任务重绘/重刷
@@ -243,8 +243,8 @@ static bool initRgbPanel() {
   void* fb = nullptr;
   esp_lcd_rgb_panel_get_frame_buffer(gPanel, 1, &fb);
   gPanelFb = (uint16_t*)fb;
-  gFlushBuf = (uint16_t*)heap_caps_malloc((size_t)800 * 480 * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  Serial.printf("[LCD] ST7262 800x480 RGB565 ready (12MHz), fb=%p, flush=%p, init=%d\n", fb, gFlushBuf, (int)e);
+  // 画布已改为 rgb565_nonswapped (原生小端), 与面板帧缓冲同格式, 无需中转/字节交换缓冲
+  Serial.printf("[LCD] ST7262 800x480 RGB565 ready (12MHz), fb=%p, init=%d\n", fb, (int)e);
   return e == ESP_OK;
 }
 
@@ -253,26 +253,14 @@ static void flushCanvas() {
   uint32_t t0 = micros();
   const uint16_t* src = (const uint16_t*)canvas.getBuffer();
   if (!src) return;
-  if (gFlushBuf) {
-    // LovyanGFX 画布 (rgb565_2Byte) 按大端存放每个像素, 而 RGB 面板帧缓冲是原生小端 RGB565.
-    // 先把整屏交换高低字节写进独立中转缓冲, 再交给面板驱动整屏推屏 (驱动内部做 DMA 缓冲/同步),
-    // 绝不能直接改面板帧缓冲: CPU 与面板扫描同时访问同一块内存会撕裂/滚动/闪跳。
-    uint32_t* d32 = (uint32_t*)gFlushBuf;
-    const uint32_t* s32 = (const uint32_t*)src;
-    for (int i = 0; i < 800 * 480 / 2; ++i) {
-      uint32_t v = s32[i];
-      d32[i] = ((v & 0x00FF00FFUL) << 8) | ((v & 0xFF00FF00UL) >> 8);
-    }
-    uint32_t t1 = micros();
-    esp_lcd_panel_draw_bitmap(gPanel, 0, 0, 800, 480, gFlushBuf);
-    uint32_t t2 = micros();
-    gDbgSwapUs = t1 - t0;
-    gDbgPushUs = t2 - t1;
-  } else {
-    gDbgSwapUs = gDbgPushUs = 0;
-    esp_lcd_panel_draw_bitmap(gPanel, 0, 0, 800, 480, canvas.getBuffer());
-  }
-  gDbgFlushUs = micros() - t0;
+  // 画布 = rgb565_nonswapped (原生小端 RGB565), 与 RGB 面板帧缓冲格式一致:
+  // 直接整屏推屏 (驱动内部用 DRAM bounce buffer 做 DMA 搬运), 省掉原来 ~100ms 的整屏字节交换。
+  // 绝不能直接写面板帧缓冲: CPU 与面板扫描同时访问同一块内存会撕裂/滚动/闪跳。
+  esp_lcd_panel_draw_bitmap(gPanel, 0, 0, 800, 480, src);
+  uint32_t t1 = micros();
+  gDbgSwapUs = 0;
+  gDbgPushUs = t1 - t0;
+  gDbgFlushUs = t1 - t0;
 }
 
 static void touchPoll();   // 定义在后面 (GT911 轮询, 在 idleDelay 里也会调用)
@@ -1368,7 +1356,7 @@ static const char* rstReasonStr(int r) {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.20";
+static const char FW_VERSION[] = "V0.0.21";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -1953,6 +1941,9 @@ static void touchPoll() {
       y = (uint16_t)p[3] | ((uint16_t)p[4] << 8);
       if (x >= UI_W) x = UI_W - 1;
       if (y >= UI_H) y = UI_H - 1;
+      // 屏幕内容旋转 180° 时: 画布把逻辑坐标映射到物理 (799-x, 479-y), 触摸坐标需同步翻转回逻辑坐标,
+      // 这样底部页码条点击、滑动方向、预警弹框/日历按钮的命中位置才与画面一致
+      if (gRot180) { x = (uint16_t)(UI_W - 1 - x); y = (uint16_t)(UI_H - 1 - y); }
     } else {
       n = 0;
     }
@@ -3160,6 +3151,10 @@ static void handleSysInfo() {
   doc["psram_size"]= ESP.getPsramSize();
   doc["psram_free"]= ESP.getFreePsram();
   doc["render_us"] = gDbgDrawUs;    // 最近一次页面绘制耗时
+  doc["fill_us"]   = gDbgFillUs;    // 其中: 清屏
+  doc["top_us"]    = gDbgTopUs;     // 其中: 顶栏
+  doc["page_us"]   = gDbgPageUs;    // 其中: 页面内容
+  doc["foot_us"]   = gDbgFootUs;    // 其中: 底栏
   doc["flush_us"]  = gDbgFlushUs;   // 最近一次刷屏耗时 (字节序转换 + 推屏)
   doc["swap_us"]   = gDbgSwapUs;    // 其中字节序转换耗时
   doc["push_us"]   = gDbgPushUs;    // 其中推屏调用耗时
@@ -3669,7 +3664,12 @@ void loop() {
         }
       }
       // 后台任务拉到新数据/天气后重绘当前页 (设备数据 -> 任意看板页; 天气 -> 仅天气页)
-      if (gNetDirty || (gWxDirty && gUiPage == 2)) {
+      // 节流合并: 一次整屏重绘+推屏约 0.25s, 6 台设备陆续返回时若每次返回都重绘会连续卡顿/漏掉滑动,
+      // 这里要求距上次整屏重绘至少 600ms 才再画 (脏标记保留, 下一轮循环合并生效);
+      // 手指按在屏幕上时也不抢着重绘, 优先把滑动/点击响应完
+      if ((gNetDirty || (gWxDirty && gUiPage == 2)) &&
+          !gTpDown &&
+          (uint32_t)(millis() - gUiRenderMs) >= 600UL) {
         gNetDirty = false;
         gWxDirty = false;
         if (gUiScreen == UI_SCR_DASH) {

@@ -9,7 +9,7 @@ enum UiFontId : uint8_t { UF16 = 0, UF20, UF24, UF30, UF38, UF52, UF76, UF88, UF
 enum UiAlign  : uint8_t { UA_LEFT = 0, UA_CENTER, UA_RIGHT };
 enum UiValign : uint8_t { UV_TOP = 0, UV_MID, UV_BOT };
 
-static uint16_t* gUiBuf = nullptr;   // canvas 像素缓冲 (800x480, uint16 大端)
+static uint16_t* gUiBuf = nullptr;   // canvas 像素缓冲 (800x480, 原生小端 RGB565: rgb565_nonswapped)
 // 压缩字库运行期解压后的位图 (放 PSRAM): 主字库 + 16px 兜底点阵字库
 extern "C" size_t wxtinfl_mem_to_mem(void* pOut_buf, size_t out_buf_len, const void* pSrc_buf, size_t src_buf_len, int flags);
 static const uint8_t* gUiFontBits = nullptr;
@@ -164,16 +164,16 @@ static inline void uiBlendPixel(int x, int y, uint16_t fg, uint8_t a) {
   if (gRot180) { x = 799 - x; y = 479 - y; }   // 屏幕旋转 180°: 逻辑坐标 -> 画布物理坐标
   uint16_t* cell = &gUiBuf[y * 800 + x];
   uint16_t raw = *cell;
-  if (a >= 15) { *cell = (uint16_t)((fg >> 8) | (fg << 8)); return; }
-  uint16_t dst = (uint16_t)((raw >> 8) | (raw << 8));
+  // 画布改用 rgb565_nonswapped (原生小端 RGB565), 直接按原生值读写, 不再字节交换
+  if (a >= 15) { *cell = fg; return; }
   int fr = (fg >> 11) & 0x1F, fg6 = (fg >> 5) & 0x3F, fb = fg & 0x1F;
-  int dr = (dst >> 11) & 0x1F, dg = (dst >> 5) & 0x3F, db = dst & 0x1F;
+  int dr = (raw >> 11) & 0x1F, dg = (raw >> 5) & 0x3F, db = raw & 0x1F;
   int inv = 15 - a;
-  int r = (fr * a + dr * inv + 7) / 15;
-  int g = (fg6 * a + dg * inv + 7) / 15;
-  int b = (fb * a + db * inv + 7) / 15;
-  uint16_t out = (uint16_t)((r << 11) | (g << 5) | b);
-  *cell = (uint16_t)((out >> 8) | (out << 8));
+  // x/15 用 (x*4370)>>16 精确替代 (x<=952 时误差 0), 避免慢速整数除法
+  int r = ((fr * a + dr * inv + 7) * 4370) >> 16;
+  int g = ((fg6 * a + dg * inv + 7) * 4370) >> 16;
+  int b = ((fb * a + db * inv + 7) * 4370) >> 16;
+  *cell = (uint16_t)((r << 11) | (g << 5) | b);
 }
 
 // 把单个 4bpp 字形混合到画布 (左上角 gx, gy)
@@ -191,7 +191,7 @@ static inline void uiBlitGlyph(const UiGlyph* g, uint16_t fg, int gx, int gy) {
   if (x0 >= x1 || y0 >= y1) return;
   const uint8_t* bits = gUiFontBits + g->off;
   int rb = (g->w + 1) >> 1;
-  const uint16_t fgBE = (uint16_t)((fg >> 8) | (fg << 8));
+  const uint16_t fg0 = fg;   // 画布为原生小端 RGB565 (rgb565_nonswapped), 直接写原生值
   const int fr = (fg >> 11) & 0x1F, fg6 = (fg >> 5) & 0x3F, fb = fg & 0x1F;
   for (int yy = y0; yy < y1; ++yy) {
     const uint8_t* rp = bits + (yy - gy) * rb;
@@ -205,16 +205,14 @@ static inline void uiBlitGlyph(const UiGlyph* g, uint16_t fg, int gx, int gy) {
       uint8_t byte = rp[col >> 1];
       uint8_t a = (col & 1) ? (byte & 0x0F) : (byte >> 4);
       if (!a) continue;
-      if (a >= 15) { *cell = fgBE; continue; }
+      if (a >= 15) { *cell = fg0; continue; }
       uint16_t raw = *cell;
-      uint16_t dst = (uint16_t)((raw >> 8) | (raw << 8));
-      int dr = (dst >> 11) & 0x1F, dg = (dst >> 5) & 0x3F, db = dst & 0x1F;
+      int dr = (raw >> 11) & 0x1F, dg = (raw >> 5) & 0x3F, db = raw & 0x1F;
       int inv = 15 - a;
-      int r = (fr * a + dr * inv + 7) / 15;
-      int g6 = (fg6 * a + dg * inv + 7) / 15;
-      int b = (fb * a + db * inv + 7) / 15;
-      uint16_t out = (uint16_t)((r << 11) | (g6 << 5) | b);
-      *cell = (uint16_t)((out >> 8) | (out << 8));
+      int r = ((fr * a + dr * inv + 7) * 4370) >> 16;
+      int g6 = ((fg6 * a + dg * inv + 7) * 4370) >> 16;
+      int b = ((fb * a + db * inv + 7) * 4370) >> 16;
+      *cell = (uint16_t)((r << 11) | (g6 << 5) | b);
     }
   }
 }

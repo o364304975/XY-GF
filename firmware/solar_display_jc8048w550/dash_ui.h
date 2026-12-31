@@ -220,6 +220,8 @@ enum UiScreen : uint8_t { UI_SCR_NONE = 0, UI_SCR_SETUP, UI_SCR_CONNECT, UI_SCR_
 static UiScreen gUiScreen = UI_SCR_NONE;
 static uint8_t  gUiPage   = 0;
 static uint32_t gUiLastActMs = 0; // 最近一次触摸/切页时间 (其它界面超时返回默认界面用)
+static uint32_t gUiRenderMs  = 0; // 最近一次整屏重绘完成时刻 (loop 里合并/节流数据驱动重绘用)
+static uint32_t gDbgFillUs = 0, gDbgTopUs = 0, gDbgPageUs = 0, gDbgFootUs = 0;   // 整屏重绘分段耗时 (us, 诊断用)
 static int      gCalYear  = 0;   // 万年历当前显示年月; 0 = 跟随今天 (可用「今天」按钮恢复)
 static int      gCalMonth = 0;
 static constexpr uint8_t UI_PAGES = 5;
@@ -233,11 +235,12 @@ static uint8_t gOtaUiProg   = 0;       // 0~100
 static String  gOtaUiText   = "";      // 详细提示文字
 
 static bool uiBegin() {
-  // 画布 = 独立的 PSRAM 离屏缓冲 (rgb565_2Byte); 画完由 flushCanvas() 转字节序写入中转缓冲后
-  // 再交给 RGB 面板。不要直接把画布包裹面板帧缓冲: 面板 DMA 在后台连续扫描,
+  // 画布 = 独立的 PSRAM 离屏缓冲 (rgb565_nonswapped: 原生小端 RGB565, 与面板帧缓冲格式一致);
+  // 画完由 flushCanvas() 直接交给 RGB 面板推屏, 不再整屏字节交换。
+  // 不要直接把画布包裹面板帧缓冲: 面板 DMA 在后台连续扫描,
   // CPU 同时写同一块 PSRAM 会导致画面撕裂/滚动/闪跳。
   canvas.setPsram(true);
-  canvas.setColorDepth(lgfx::color_depth_t::rgb565_2Byte);
+  canvas.setColorDepth(lgfx::color_depth_t::rgb565_nonswapped);
   if (!canvas.createSprite(UI_W, UI_H)) {
     Serial.println("[UI] canvas alloc failed");
     return false;
@@ -1857,6 +1860,18 @@ static void uiDrawOtaOverlay() {
 }
 
 // ============================ 整屏渲染 ============================
+// 整屏填充纯色: 直接 64 位写画布缓冲 (PSRAM), 比 LovyanGFX fillSprite 逐行 16 位 memset 快 3~4 倍 (50ms -> ~12ms)
+// 画布为 rgb565_nonswapped, 缓冲里就是原生 RGB565 值; 纯色填充与 180° 旋转无关
+static inline void uiFillScreen(uint16_t color) {
+  uint16_t* p = (uint16_t*)canvas.getBuffer();
+  if (!p) return;
+  uint32_t c32 = ((uint32_t)color << 16) | color;
+  uint64_t v64 = ((uint64_t)c32 << 32) | c32;
+  uint64_t* p64 = (uint64_t*)p;
+  const int n64 = (800 * 480) / 4;
+  for (int i = 0; i < n64; ++i) p64[i] = v64;
+}
+
 static void uiRender() {
   if (!gUiReady || !gPanel) return;
   if (gUiScreen == UI_SCR_SETUP)   { return; }   // 配网/连接/IP 引导画面独立绘制, 不被数据刷新覆盖
@@ -1866,14 +1881,20 @@ static void uiRender() {
   uint32_t tDraw0 = micros();
   if (gDataMux) xSemaphoreTake(gDataMux, portMAX_DELAY);
   for (uint8_t i = 0; i < cfg.devCount && i < MAX_DEVICES; ++i) updateStale(devData[i]);
-  canvas.fillSprite(U_BG);
+  uint32_t tmA = micros();
+  uiFillScreen(U_BG);
+  uint32_t tmB = micros();
   uiTopBar(nullptr, 0);
+  uint32_t tmC = micros();
   if (gUiPage == 0)      uiDrawOverviewPage();
   else if (gUiPage == 1) uiDrawBatteryPage();
   else if (gUiPage == 2) uiDrawWeatherPage();
   else if (gUiPage == 3) uiDrawCalendarPage();
   else                   uiDrawSystemInfoPage();
+  uint32_t tmD = micros();
   uiDrawFooter();
+  uint32_t tmE = micros();
+  gDbgFillUs = tmB - tmA; gDbgTopUs = tmC - tmB; gDbgPageUs = tmD - tmC; gDbgFootUs = tmE - tmD;
   if (gUiPage == 2 && gWxAlertOpen) {
     if (gOtaUiActive || !wxView.valid || wxView.alertN == 0 || !wxView.alertTitle.length()) {
       gWxAlertOpen = false;                 // 数据失效/进入升级: 自动关闭弹框
@@ -1889,6 +1910,7 @@ static void uiRender() {
   if (gDataMux) xSemaphoreGive(gDataMux);
   gDbgDrawUs = micros() - tDraw0;
   flushCanvas();
+  gUiRenderMs = millis();
 }
 
 // 分钟级刷新: 仅当分钟变化时重绘顶栏 (时间显示 HH:MM, 不显示秒), 不重绘整页
