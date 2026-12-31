@@ -161,6 +161,7 @@ static inline int uiTextW(UiFontId fid, const String& s) { return uiTextW(fid, s
 static inline void uiBlendPixel(int x, int y, uint16_t fg, uint8_t a) {
   if (x < 0 || x >= 800 || y < 0 || y >= 480) return;
   if (x < gUiClipX0 || x >= gUiClipX1 || y < gUiClipY0 || y >= gUiClipY1) return;
+  if (gRot180) { x = 799 - x; y = 479 - y; }   // 屏幕旋转 180°: 逻辑坐标 -> 画布物理坐标
   uint16_t* cell = &gUiBuf[y * 800 + x];
   uint16_t raw = *cell;
   if (a >= 15) { *cell = (uint16_t)((fg >> 8) | (fg << 8)); return; }
@@ -194,9 +195,13 @@ static inline void uiBlitGlyph(const UiGlyph* g, uint16_t fg, int gx, int gy) {
   const int fr = (fg >> 11) & 0x1F, fg6 = (fg >> 5) & 0x3F, fb = fg & 0x1F;
   for (int yy = y0; yy < y1; ++yy) {
     const uint8_t* rp = bits + (yy - gy) * rb;
-    uint16_t* cell = &gUiBuf[(size_t)yy * 800 + x0];
+    // 屏幕旋转 180°: 行/列都反向写入 (画布物理坐标 799-x, 479-y)
+    int drow = gRot180 ? (479 - yy) : yy;
+    int dcol = gRot180 ? (799 - x0) : x0;
+    int step = gRot180 ? -1 : 1;
+    uint16_t* cell = &gUiBuf[(size_t)drow * 800 + dcol];
     int col = x0 - gx;
-    for (int xx = x0; xx < x1; ++xx, ++cell, ++col) {
+    for (int xx = x0; xx < x1; ++xx, cell += step, ++col) {
       uint8_t byte = rp[col >> 1];
       uint8_t a = (col & 1) ? (byte & 0x0F) : (byte >> 4);
       if (!a) continue;

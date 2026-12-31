@@ -242,6 +242,7 @@ static bool uiBegin() {
     Serial.println("[UI] canvas alloc failed");
     return false;
   }
+  canvas.setRotation(gRot180 ? 2 : 0);     // 180° 旋转: 所有 LovyanGFX 绘制坐标由画布自动翻转 (文字见 ui_text.h)
   gUiReady  = true;
   gUiScreen = UI_SCR_NONE;
   gUiPage   = 0;

@@ -182,7 +182,7 @@ static lgfx::LGFX_Sprite      canvas;
 static uint16_t*              gPanelFb = nullptr;    // RGB 面板自带帧缓冲 (PSRAM)
 static uint16_t*              gFlushBuf = nullptr;    // 刷屏中转缓冲 (PSRAM): 交换画布字节序后交给 RGB 面板
 static uint32_t               gDbgDrawUs = 0, gDbgFlushUs = 0, gDbgSwapUs = 0, gDbgPushUs = 0;   // 渲染耗时诊断 (us)
-static bool                   gRot180 = false;      // 屏幕内容旋转 180° (网页「显示语音」开关)
+static bool                   gRot180 = false;      // 屏幕内容旋转 180° (网页「显示语音」开关): 绘制时由画布 setRotation(2) + ui_text 坐标翻转实现
 static volatile bool          gRotDirty = false;    // 旋转设置变更, 等待 loop 任务重绘/重刷
 
 static bool initRgbPanel() {
@@ -259,18 +259,9 @@ static void flushCanvas() {
     // 绝不能直接改面板帧缓冲: CPU 与面板扫描同时访问同一块内存会撕裂/滚动/闪跳。
     uint32_t* d32 = (uint32_t*)gFlushBuf;
     const uint32_t* s32 = (const uint32_t*)src;
-    if (gRot180) {
-      // 旋转 180°: 像素逆序拷贝 (同时交换高低字节), 整屏上下左右翻转
-      const int n32 = 800 * 480 / 2;
-      for (int i = 0; i < n32; ++i) {
-        uint32_t v = s32[n32 - 1 - i];
-        d32[i] = ((v & 0x00FF00FFUL) << 8) | ((v & 0xFF00FF00UL) >> 8);
-      }
-    } else {
-      for (int i = 0; i < 800 * 480 / 2; ++i) {
-        uint32_t v = s32[i];
-        d32[i] = ((v & 0x00FF00FFUL) << 8) | ((v & 0xFF00FF00UL) >> 8);
-      }
+    for (int i = 0; i < 800 * 480 / 2; ++i) {
+      uint32_t v = s32[i];
+      d32[i] = ((v & 0x00FF00FFUL) << 8) | ((v & 0xFF00FF00UL) >> 8);
     }
     uint32_t t1 = micros();
     esp_lcd_panel_draw_bitmap(gPanel, 0, 0, 800, 480, gFlushBuf);
@@ -1377,7 +1368,7 @@ static const char* rstReasonStr(int r) {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.19";
+static const char FW_VERSION[] = "V0.0.20";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -1962,8 +1953,6 @@ static void touchPoll() {
       y = (uint16_t)p[3] | ((uint16_t)p[4] << 8);
       if (x >= UI_W) x = UI_W - 1;
       if (y >= UI_H) y = UI_H - 1;
-      // 屏幕内容旋转 180° 时, 触摸坐标同步翻转回逻辑坐标
-      if (gRot180) { x = (uint16_t)(UI_W - 1 - x); y = (uint16_t)(UI_H - 1 - y); }
     } else {
       n = 0;
     }
@@ -3615,9 +3604,11 @@ void loop() {
     lightService(false);
   }
 
-  // 网页切换「屏幕旋转 180°」: 重绘当前画面 (或直接把现有画布翻转刷出)
+  // 网页切换「屏幕旋转 180°」: 旋转在绘制阶段完成 (画布 setRotation + 文字坐标翻转),
+  // 这里切换画布旋转并重绘当前画面; 刷屏仍是正向顺序拷贝, 不增加耗时
   if (gRotDirty) {
     gRotDirty = false;
+    canvas.setRotation(gRot180 ? 2 : 0);
     if (gUiScreen == UI_SCR_DASH && !gOtaUiActive) uiRender();
     else flushCanvas();
   }
