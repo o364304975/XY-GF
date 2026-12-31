@@ -54,6 +54,8 @@ firmware/
     voice_data.h                  语音播报音频（u-law）
     field_cn.h                    设备字段中文名映射
     partitions.csv                16MB 双 OTA 分区表
+    qr_setup.h                    配网二维码点阵（http://192.168.4.1）
+  solar_display_6ch/              旧版 6 路看板固件源码（历史版本，备用）
   release/                        发布固件
     solar_display_jc8048w550_app.bin        应用固件（OTA 用，烧录到 0x10000）
     solar_display_jc8048w550_merged.bin     整包 16MB（烧录到 0x0）
@@ -65,7 +67,9 @@ tools/
   font_gen/                       字库生成脚本（gen_font.py / gen_fb16.py / city_chars.txt）
   voice_gen/gen_voice.py          语音合成脚本
   cal_gen/gen_cal.py              农历数据生成脚本
-  raw565_to_png.py                /api/screen 原始 RGB565 抓图转 PNG
+  raw565_to_png.py                /api/screen 原始 RGB565 抓图转 PNG（--le 小端）
+  grab_ap.py                      临时切换电脑到设备配网热点抓取状态/截图
+  qr_setup.svg / qr_setup_uri.txt 配网二维码图形与编码内容
 bridge/bridge.py                  调试桥接脚本
 ```
 

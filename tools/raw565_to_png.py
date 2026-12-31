@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """把设备 /api/screen 返回的原始 RGB565 画布转成 PNG，便于在电脑上核对屏幕内容。
-用法: python raw565_to_png.py <raw.bin> <out.png> [--le|--be] [--width 800 --height 480]
-LovyanGFX 画布(rgb565_2Byte)内存按大端存像素，即低地址字节是高字节 -> 对应 --be(默认)。
+用法: python raw565_to_png.py <raw.bin> <out.png> [--le] [--width 800 --height 480]
+LovyanGFX 画布(rgb565_2Byte)内存按大端存像素，即低地址字节是高字节 -> 默认大端；若固件曾用 rgb565_nonswapped 直写帧缓冲请加 --le。
 """
 import sys, zlib, struct, argparse
 
@@ -40,7 +40,7 @@ if __name__ == "__main__":
     ap.add_argument("raw"); ap.add_argument("png")
     ap.add_argument("--width", type=int, default=800)
     ap.add_argument("--height", type=int, default=480)
-    ap.add_argument("--le", action="store_true", help="按小端解析(默认大端)")
+    ap.add_argument("--le", action="store_true", help="按小端解析(zeros-copy 帧缓冲画布)")
     a = ap.parse_args()
     raw = open(a.raw, "rb").read()
     convert(raw, a.png, a.width, a.height, not a.le)
