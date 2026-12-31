@@ -1404,7 +1404,7 @@ static const char* rstReasonStr(int r) {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.30";
+static const char FW_VERSION[] = "V0.0.31";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -3488,6 +3488,7 @@ static void handleSysInfo() {
   doc["mac"]       = WiFi.macAddress();
   doc["ip"]        = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String("");
   doc["rssi"]      = WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0;
+  doc["txpwr"]     = (int)WiFi.getTxPower();   // 当前 WiFi 发射功率 (0.25dBm 单位; 52=13dBm/11dBm 档)
   doc["ntp"]       = clockValid();
   doc["bat_mv"]    = gBatOk ? (int)(gBatV * 1000.0f + 0.5f) : 0;
   doc["bat_pct"]   = gBatOk ? gBatPct : -1;
@@ -3685,6 +3686,7 @@ static void wifiConnected(uint8_t idx) {
 // 扫不到的 (隐藏 SSID / 扫描失败) 按记忆顺序排在后面兜底。成功返回 true。
 static bool connectSTA(uint32_t timeoutMs) {
   WiFi.mode(WIFI_STA);
+  WiFi.setTxPower(WIFI_POWER_11dBm);   // 降低 WiFi 发射峰值电流 (默认 ~20dBm), 避免电池供电时 5V 升压被瞬间拉塌触发 IP5306 过流保护
   WiFi.setAutoReconnect(true);
   uint8_t n = (cfg.wifiCount > MAX_WIFI) ? MAX_WIFI : cfg.wifiCount;
   if (n == 0) return false;
