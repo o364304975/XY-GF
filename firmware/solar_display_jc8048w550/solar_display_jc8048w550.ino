@@ -1404,7 +1404,7 @@ static const char* rstReasonStr(int r) {
 }
 
 // ============================ 看板界面 (dash_ui.h) ============================
-static const char FW_VERSION[] = "V0.0.31";
+static const char FW_VERSION[] = "V0.0.32";
 static const char FW_BUILT[]   = __DATE__ " " __TIME__;   // 编译时间 (状态栏/系统信息页/网页共用)
 #include "dash_ui.h"
 
@@ -2086,38 +2086,74 @@ static void settingsTap(int x, int y) {
     }
     return;
   }
-  // 播报时间行: - / + 调整选中时刻 ±30 分钟
+  // 播报时间行: -/+ 调整选中时刻 ±30 分钟; 添加新时间片; 删除选中时间片
   row = uiSetVTimeBtnHit(x, y, &which);
   if (row == SET_ROW_VTIME) {
     uint16_t arr[SET_VTIME_MAX];
     int cnt = uiSetParseTimes(cfg.voiceTimes, arr, SET_VTIME_MAX);
-    if (cnt <= 0) {
-      if (which == 1) {
-        cfg.voiceTimes = "08:00";
-        saveConfig();
-        gSetVTimeSel = 0;
-        settingsRedrawRow(SET_ROW_VTIME);
-        Serial.println("[SET] voice time add 08:00");
+    if (cnt > SET_VTIME_MAX) cnt = SET_VTIME_MAX;
+    bool changed = false;
+    if (which == 2) {                      // 添加新时间片
+      if (cnt < SET_VTIME_MAX) {
+        uint16_t nv;
+        if (cnt <= 0) {
+          nv = 8 * 60;                                        // 空列表从 08:00 开始
+        } else {
+          nv = (uint16_t)((arr[cnt - 1] + 180) % 1440);       // 末项 + 3 小时
+          for (int k = 0; k < 48; ++k) {                      // 避开已有时间
+            bool dup = false;
+            for (int i = 0; i < cnt; ++i) if (arr[i] == nv) { dup = true; break; }
+            if (!dup) break;
+            nv = (uint16_t)((nv + 30) % 1440);
+          }
+        }
+        arr[cnt++] = nv;
+        gSetVTimeSel = (uint8_t)(cnt - 1);
+        changed = true;
+        Serial.printf("[SET] voice time add #%d -> %02u:%02u\n", cnt - 1, (unsigned)nv / 60, (unsigned)nv % 60);
       }
-      return;
+    } else if (which == 3) {               // 删除选中时间片
+      if (cnt > 0) {
+        int sel = gSetVTimeSel;
+        if (sel >= cnt) sel = cnt - 1;
+        for (int i = sel; i < cnt - 1; ++i) arr[i] = arr[i + 1];
+        cnt--;
+        gSetVTimeSel = (cnt > 0) ? (uint8_t)((sel >= cnt) ? cnt - 1 : sel) : 0;
+        changed = true;
+        Serial.printf("[SET] voice time del #%d (remain %d)\n", sel, cnt);
+      }
+    } else {                               // 0=减 1=加 (作用在选中项)
+      if (cnt <= 0) {
+        if (which == 1) {
+          cfg.voiceTimes = "08:00";
+          saveConfig();
+          gSetVTimeSel = 0;
+          settingsRedrawRow(SET_ROW_VTIME);
+          Serial.println("[SET] voice time add 08:00");
+        }
+        return;
+      }
+      if (gSetVTimeSel >= cnt) gSetVTimeSel = 0;
+      int nv = (int)arr[gSetVTimeSel] + ((which == 0) ? -30 : 30);
+      nv = ((nv % 1440) + 1440) % 1440;
+      arr[gSetVTimeSel] = (uint16_t)nv;
+      changed = true;
+      Serial.printf("[SET] voice time #%u -> %02d:%02d\n", (unsigned)gSetVTimeSel, nv / 60, nv % 60);
     }
-    if (gSetVTimeSel >= cnt) gSetVTimeSel = 0;
-    int nv = (int)arr[gSetVTimeSel] + ((which == 0) ? -30 : 30);
-    nv = ((nv % 1440) + 1440) % 1440;
-    arr[gSetVTimeSel] = (uint16_t)nv;
-    String s;
-    for (int i = 0; i < cnt; ++i) {
-      char tb[8];
-      snprintf(tb, sizeof(tb), "%02u:%02u", (unsigned)(arr[i] / 60), (unsigned)(arr[i] % 60));
-      if (i) s += ",";
-      s += tb;
+    if (changed) {
+      String s;
+      for (int i = 0; i < cnt; ++i) {
+        char tb[8];
+        snprintf(tb, sizeof(tb), "%02u:%02u", (unsigned)(arr[i] / 60), (unsigned)(arr[i] % 60));
+        if (i) s += ",";
+        s += tb;
+      }
+      cfg.voiceTimes = s;
+      saveConfig();
+      gVoiceSpokeStamp = "";
+      settingsRedrawRow(SET_ROW_VTIME);
+      Serial.printf("[SET] voice times = [%s]\n", cfg.voiceTimes.c_str());
     }
-    cfg.voiceTimes = s;
-    saveConfig();
-    gVoiceSpokeStamp = "";
-    settingsRedrawRow(SET_ROW_VTIME);
-    Serial.printf("[SET] voice time #%u -> %02d:%02d (%s)\n",
-                  (unsigned)gSetVTimeSel, nv / 60, nv % 60, cfg.voiceTimes.c_str());
     return;
   }
 }

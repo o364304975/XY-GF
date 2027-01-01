@@ -1941,6 +1941,8 @@ static const char TXT_SET_ON[]      = "开启";
 static const char TXT_SET_OFF[]     = "关闭";
 static const char TXT_SET_DEG0[]    = "0°";
 static const char TXT_SET_DEG180[]  = "180°";
+static const char TXT_SET_ADD[]     = "添加";
+static const char TXT_SET_DEL[]     = "删除";
 
 enum SetRow : uint8_t {
   SET_ROW_SCREEN = 0,   // 屏幕方向 + 屏幕亮度
@@ -1964,9 +1966,10 @@ static constexpr int SET_NT_BTN_W = 44;
 static constexpr int SET_NT_START_MINUS_X = 268, SET_NT_START_CX = 360, SET_NT_START_PLUS_X = 408;
 static constexpr int SET_NT_TILDE_CX = 478;
 static constexpr int SET_NT_END_MINUS_X = 506, SET_NT_END_CX = 598, SET_NT_END_PLUS_X = 646;
-// 播报时间行: 时间片 + / - 按钮
-static constexpr int SET_CHIP_X0 = 126, SET_CHIP_W = 74, SET_CHIP_GAP = 5, SET_CHIP_H = 36;
-static constexpr int SET_VT_MINUS_X = 616, SET_VT_PLUS_X = 674, SET_VT_BTN_W = 48;
+// 播报时间行: 时间片(最多6个) + [−][+] 调选中项 ±30 分钟 + [添加][删除]
+static constexpr int SET_CHIP_X0 = 122, SET_CHIP_W = 68, SET_CHIP_GAP = 4, SET_CHIP_H = 36;
+static constexpr int SET_VT_MINUS_X = 560, SET_VT_PLUS_X = 608, SET_VT_BTN_W = 44;
+static constexpr int SET_VT_ADD_X = 658, SET_VT_DEL_X = 720, SET_VT_ACT_W = 56;
 static constexpr int SET_VTIME_MAX = 6;
 // 返回按钮在右上角
 static constexpr int SET_BACK_W = 96, SET_BACK_H = 40;
@@ -2032,6 +2035,13 @@ static void uiSetDrawStepBtn(int x, int y, int w, int h, const char* label) {
   uiText(UF24, U_TEXT, label, x + w / 2, y + h / 2, UA_CENTER, UV_MID);
 }
 
+// 文字动作按钮 (添加/删除): 启用时文字高亮, 禁用(满/空)时文字变灰
+static void uiSetDrawActBtn(int x, int y, int w, int h, const char* label, bool enabled, uint16_t col) {
+  canvas.fillRoundRect(x, y, w, h, 8, U_IN);
+  canvas.drawRoundRect(x, y, w, h, 8, U_LINE);
+  uiText(UF20, enabled ? col : U_MUT, label, x + w / 2, y + h / 2, UA_CENTER, UV_MID);
+}
+
 // 时间调节控件: [-] HH:MM [+]
 static void uiSetDrawTimeCtl(int y, uint16_t mins, int minusX, int cx, int plusX, int btnW) {
   int by = y + SET_BTN_Y_OFF;
@@ -2091,6 +2101,8 @@ static void uiDrawSettingsRow(int r) {
       }
       uiSetDrawStepBtn(SET_VT_MINUS_X, chipY, SET_VT_BTN_W, SET_CHIP_H, "-");
       uiSetDrawStepBtn(SET_VT_PLUS_X,  chipY, SET_VT_BTN_W, SET_CHIP_H, "+");
+      uiSetDrawActBtn(SET_VT_ADD_X, chipY, SET_VT_ACT_W, SET_CHIP_H, TXT_SET_ADD, cnt < SET_VTIME_MAX, U_ACC);
+      uiSetDrawActBtn(SET_VT_DEL_X, chipY, SET_VT_ACT_W, SET_CHIP_H, TXT_SET_DEL, cnt > 0, U_WARN);
       break;
     }
     case SET_ROW_NIGHT:
@@ -2193,7 +2205,8 @@ static int uiSetVTimeChipHit(int x, int y) {
   }
   return -1;
 }
-// 播报时间行: 命中 - / + 按钮 -> *which 0=减 1=加; 命中返回 SET_ROW_VTIME
+// 播报时间行: 命中功能按钮 -> *which 0=选中项-30 1=选中项+30 2=添加新项 3=删除选中项
+// 返回 SET_ROW_VTIME; 未命中返回 -1
 static int uiSetVTimeBtnHit(int x, int y, int* which) {
   int r = uiSetRowAtY(y);
   if (r != SET_ROW_VTIME) return -1;
@@ -2201,6 +2214,8 @@ static int uiSetVTimeBtnHit(int x, int y, int* which) {
   if (y < ry + 10 || y > ry + SET_H - 10) return -1;
   if (x >= SET_VT_MINUS_X - 4 && x <= SET_VT_MINUS_X + SET_VT_BTN_W + 4) { *which = 0; return r; }
   if (x >= SET_VT_PLUS_X  - 4 && x <= SET_VT_PLUS_X  + SET_VT_BTN_W + 4) { *which = 1; return r; }
+  if (x >= SET_VT_ADD_X   - 4 && x <= SET_VT_ADD_X   + SET_VT_ACT_W + 4) { *which = 2; return r; }
+  if (x >= SET_VT_DEL_X   - 4 && x <= SET_VT_DEL_X   + SET_VT_ACT_W + 4) { *which = 3; return r; }
   return -1;
 }
 
